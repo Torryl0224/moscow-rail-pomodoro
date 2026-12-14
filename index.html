@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="俄铁番茄钟">
+<meta name="theme-color" content="#06080b">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>РЖД · 俄铁番茄钟</title>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+<style>
+:root{--red:#d71920;--bg:rgba(14,17,22,.72);--bd:rgba(255,255,255,.12);--fg:#eef1f4;--mute:#9aa3ad;--gold:#f2c14e}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:var(--fg);font:14px/1.45 -apple-system,"PingFang SC","Helvetica Neue",sans-serif;overflow:hidden;user-select:none}
+#gl{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab}
+#gl:active{cursor:grabbing}
+.glass{background:var(--bg);backdrop-filter:blur(18px) saturate(1.3);-webkit-backdrop-filter:blur(18px) saturate(1.3);border:1px solid var(--bd);border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+button{font:inherit;color:inherit;background:rgba(255,255,255,.08);border:1px solid var(--bd);border-radius:10px;padding:7px 12px;cursor:pointer;transition:.15s}
+button:hover{background:rgba(255,255,255,.16)}
+button.primary{background:var(--red);border-color:#ff4a50;font-weight:600}
+button.primary:hover{background:#e8262d}
+button:disabled{opacity:.45;cursor:default}
+select,input{font:inherit;color:var(--fg);background:rgba(255,255,255,.07);border:1px solid var(--bd);border-radius:9px;padding:7px 9px;width:100%}
+select option,select optgroup{background:#1b1f26;color:#eef1f4}
+label{display:block;color:var(--mute);font-size:12px;margin:10px 0 4px}
+#hud{position:fixed;left:18px;top:18px;padding:14px 18px;min-width:270px;pointer-events:none}
+#hud .ph{font-size:12px;letter-spacing:.08em;color:var(--gold)}
+#hud .tm{font:600 46px/1.05 "SF Mono",Menlo,monospace;letter-spacing:.02em;margin:2px 0 6px}
+#hud .bar{height:4px;border-radius:2px;background:rgba(255,255,255,.12);overflow:hidden;margin:6px 0 8px}
+#hud .bar i{display:block;height:100%;background:linear-gradient(90deg,#d71920,#ff8a50);width:0}
+#hud .row{display:flex;justify-content:space-between;gap:14px;font-size:12.5px;color:#cfd6dd}
+#hud .row b{color:#fff;font-weight:600}
+#views{position:fixed;right:18px;top:18px;display:flex;gap:6px;padding:6px;z-index:6}
+#views button{border:none;background:transparent;padding:7px 12px}
+#views button.on{background:rgba(255,255,255,.18)}
+#sub{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);max-width:min(860px,80vw);text-align:center;padding:10px 18px;opacity:0;transition:opacity .4s;pointer-events:none;z-index:6}
+#sub.on{opacity:1}
+#sub .ru{font-size:15px}
+#sub .zh{font-size:13px;color:var(--gold);margin-top:3px}
+#bubble{position:fixed;padding:8px 12px;border-radius:12px;background:#fff;color:#111;font-weight:600;transform:translate(-50%,-100%);pointer-events:none;opacity:0;transition:opacity .25s;white-space:nowrap;z-index:6}
+#bubble.on{opacity:1}
+#bubble:after{content:"";position:absolute;left:50%;bottom:-7px;margin-left:-7px;border:7px solid transparent;border-top-color:#fff;border-bottom:0}
+#plan{position:fixed;left:18px;top:18px;bottom:18px;width:360px;padding:18px;overflow:auto;transition:transform .45s cubic-bezier(.2,.8,.2,1);z-index:6}
+#plan.hide{transform:translateX(-410px)}
+#plan h1{font-size:19px;margin:0 0 2px;display:flex;align-items:center;gap:8px}
+#plan h1 .logo{background:var(--red);color:#fff;font:900 13px Arial;padding:3px 6px;border-radius:5px}
+#plan .sub{color:var(--mute);font-size:12px;margin-bottom:12px}
+#plan h2{font-size:13px;color:var(--gold);margin:18px 0 6px;letter-spacing:.04em}
+.pts{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:12px;background:rgba(242,193,78,.12);border:1px solid rgba(242,193,78,.35);font-weight:600}
+.sum{margin-top:10px;font-size:13px;color:#cfd6dd;line-height:1.7}
+.sum b{color:#fff}
+.err{color:#ff7b7b;font-size:12.5px;margin-top:6px;min-height:1em}
+.cars{display:grid;gap:7px}
+.car{display:flex;justify-content:space-between;align-items:center;padding:9px 11px;border-radius:11px;border:1px solid var(--bd);background:rgba(255,255,255,.04);cursor:pointer}
+.car.sel{border-color:#4caf50;background:rgba(76,175,80,.12)}
+.car .n{font-weight:600}
+.car .d{font-size:11.5px;color:var(--mute)}
+.car .p{font-size:12px;color:var(--gold);white-space:nowrap}
+.go{width:100%;padding:12px;margin-top:14px;font-size:15px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.hist div,.staff div{font-size:12px;color:#cfd6dd;padding:5px 0;border-bottom:1px dashed rgba(255,255,255,.08)}
+#toggle{position:fixed;left:18px;bottom:18px;padding:9px 13px;display:none;z-index:6}
+#deck{position:fixed;right:18px;bottom:18px;width:290px;padding:12px;display:flex;gap:10px;align-items:center;z-index:6}
+#deck .art{width:48px;height:48px;border-radius:8px;background:#222 center/cover;flex:none;position:relative;overflow:hidden}
+#deck .art:after{content:"";position:absolute;inset:14px;border-radius:50%;border:3px solid rgba(255,255,255,.35)}
+#deck.play .art:after{animation:spin 2s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#deck .meta{flex:1;min-width:0}
+#deck .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#deck .a{font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#deck .ctl{display:flex;gap:4px;margin-top:6px}
+#deck .ctl button{padding:3px 9px;font-size:12px}
+#map{position:fixed;inset:0;display:none;background:radial-gradient(circle at 50% 40%,#16202c,#07090d);z-index:5}
+#map.on{display:block}
+#map svg{width:100%;height:100%}
+#map text{font:11px -apple-system,"PingFang SC",sans-serif;fill:#b8c2cc}
+#map .st{cursor:pointer}
+#map svg{cursor:grab;touch-action:none}#map svg:active{cursor:grabbing}
+#mapCtl{position:absolute;right:22px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;border-radius:14px}
+#mapCtl button{width:36px;height:36px;border-radius:10px;border:0;background:#ffffff14;color:#e8edf2;font-size:18px;cursor:pointer}#mapCtl button:hover{background:#ffffff26}#mapCtl button.on{background:#d71920}
+#mapZ{font:600 12px -apple-system,sans-serif;color:#9aa3ad}
+dialog{border:none;padding:0;background:transparent;color:var(--fg)}
+dialog::backdrop{background:rgba(0,0,0,.5);backdrop-filter:blur(3px)}
+dialog .box{padding:22px;width:min(440px,90vw)}
+dialog h3{margin:0 0 8px}
+#sleep{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity 4s;background:radial-gradient(ellipse at 50% 55%,rgba(4,6,14,.35),rgba(2,3,8,.82));z-index:4;display:flex;align-items:flex-end;justify-content:center}
+#sleep.on{opacity:1}
+#sleep .card{margin-bottom:16vh;text-align:center;color:#aeb7c4;font:13px -apple-system,"PingFang SC",sans-serif;letter-spacing:.02em}
+#sleep .moon{font-size:30px;opacity:.85;animation:zz 6s ease-in-out infinite}@keyframes zz{50%{transform:translateY(-4px);opacity:.6}}
+#sleep .t{font-size:16px;color:#d5dbe3;margin:6px 0 4px}#sleep b{color:#ffd88a;font-weight:600}#sleep .n{margin-top:2px;color:#7f8896}#sleep .h{margin-top:10px;font-size:11.5px;color:#5f6876}
+#dlgMenu .box{width:min(760px,94vw);padding:22px 22px 18px}
+#dlgMenu .mh{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:4px}
+#dlgMenu .mh h3{margin:0;font-size:20px}#dlgMenu .mh .ru{color:#9aa3ad;font-size:13px;margin-left:8px}
+#dlgMenu .pts{font:600 14px -apple-system,sans-serif;color:#ffd36a}
+#dlgMenu .note{font-size:12.5px;color:#aab3bc;margin:2px 0 14px}
+#mGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+.dish{position:relative;text-align:left;border:1px solid #ffffff1c;border-radius:14px;background:linear-gradient(180deg,#ffffff12,#ffffff06);padding:12px 12px 10px;color:var(--fg);cursor:pointer;transition:transform .12s,border-color .12s,background .12s;font:inherit}
+.dish:hover{transform:translateY(-2px);border-color:#ffd36a88;background:linear-gradient(180deg,#ffffff1c,#ffffff0a)}
+.dish .e{font-size:38px;line-height:1.1;display:block;margin-bottom:6px}
+.dish .zh{font-weight:650;font-size:14.5px}
+.dish .ru{font-size:11.5px;color:#9aa3ad;margin-top:1px}
+.dish .d{font-size:11.5px;color:#c3cad1;margin-top:6px;line-height:1.45;min-height:33px}
+.dish .p{position:absolute;top:10px;right:10px;font:700 12.5px -apple-system,sans-serif;padding:3px 8px;border-radius:99px;background:#d71920;color:#fff}
+.dish .p.free{background:#2e7d4f}
+.dish[disabled]{opacity:.38;cursor:not-allowed;transform:none}
+.dish[disabled] .p{background:#555}
+#dlgMenu .foot{display:flex;justify-content:space-between;align-items:center;margin-top:14px;font-size:12px;color:#8d969f}
+
+#loading{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:#06080b;z-index:10;transition:opacity .8s}
+#loading .logo{background:var(--red);color:#fff;font:900 28px Arial;padding:8px 14px;border-radius:9px}
+#loading .msg{color:var(--mute)}
+.fade{position:fixed;inset:0;background:#000;opacity:0;pointer-events:none;transition:opacity .6s;z-index:4}
+.fade.on{opacity:1}
+.kbd{font-size:11px;color:var(--mute);margin-top:10px;line-height:1.7}
+.kbd b{color:#cfd6dd;font-weight:600;background:#ffffff12;border:1px solid #ffffff1f;border-radius:4px;padding:0 4px}
+#here{margin:10px 0 2px;padding:9px 11px;border-radius:10px;background:#f2c14e14;border:1px solid #f2c14e33;font-size:12.5px;line-height:1.55}
+#here span{color:var(--mute);font-size:11.5px}
+select:disabled{opacity:1;color:#fff;background:#ffffff0d;cursor:default}
+#planBtn{width:100%;margin-top:10px;text-align:left}
+#walkUI{position:fixed;left:50%;top:18px;transform:translateX(-50%);display:none;gap:6px;align-items:center;padding:6px 8px;z-index:6;font-size:12px}
+#walkUI.on{display:flex}#walkUI .l{color:var(--mute);padding:0 6px}
+#walkUI button{padding:5px 11px;font-size:12.5px}
+#walkUI button,#walkUI .l{white-space:nowrap}
+@media (max-width:980px){#walkUI .l{display:none}}
+#walkHint{position:fixed;left:50%;top:56%;transform:translate(-50%,0);padding:6px 14px;border-radius:99px;background:#000a;border:1px solid #ffffff30;font-size:13px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:6}
+#walkHint.on{opacity:1}
+#cross{position:fixed;left:50%;top:50%;width:4px;height:4px;margin:-2px;border-radius:50%;background:#fff9;box-shadow:0 0 0 1px #0006;display:none;pointer-events:none;z-index:5}
+#walkUI.on~#cross{display:block}
+#platUI{position:fixed;left:50%;top:18px;transform:translateX(-50%);display:none;gap:6px;align-items:center;padding:6px 8px;z-index:6;font-size:12.5px;white-space:nowrap}
+#platUI.on{display:flex}#platUI .l{color:var(--mute);padding:0 6px}#platUI .l b{color:var(--fg)}#platUI button{padding:5px 11px;font-size:12.5px}
+#platUI.on~#cross{display:block}
+body.mlock #cross{display:block}
+body.mlock,body.mlock canvas{cursor:none}
+#lockHint{position:fixed;left:50%;bottom:8px;transform:translateX(-50%);padding:6px 14px;border-radius:999px;background:#0009;color:#fffc;font-size:12.5px;backdrop-filter:blur(8px);opacity:0;transition:opacity .4s;pointer-events:none;z-index:6;white-space:nowrap}
+#lockHint.on{opacity:1}
+#planToast{position:fixed;right:18px;top:76px;width:330px;padding:14px 16px;z-index:7;transform:translateX(120%);transition:transform .45s cubic-bezier(.2,.8,.2,1);font-size:13px;line-height:1.5}
+#planToast.on{transform:none}
+#planToast .tk{margin:8px 0 2px;display:flex;flex-direction:column;gap:4px}#planToast .tk label{display:flex;gap:8px;align-items:center;margin:0;color:#dfe4e9;font-size:12.5px}#planToast .tk input{width:auto}
+#planToast .btns{display:flex;gap:8px;margin-top:10px;justify-content:flex-end}
+.rev{margin-top:14px;padding-top:12px;border-top:1px solid #ffffff18;font-size:13px}.rev h4{margin:0 0 8px;color:var(--gold)}
+.revs{display:flex;flex-wrap:wrap;gap:6px 14px;margin-bottom:6px}.revl{max-height:180px;overflow:auto;margin-top:8px;font-size:12px;color:#cfd6dd;line-height:1.7}.revl i{color:var(--mute);font-style:normal}
+.here{margin-top:10px;font-size:12.5px;color:#dfe4e9}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div class="fade" id="fade"></div>
+
+<div id="hud" class="glass" style="display:none">
+  <div class="ph" id="hPh">专注</div>
+  <div class="tm" id="hTm">25:00</div>
+  <div class="bar"><i id="hBar"></i></div>
+  <div class="row"><span>下一站</span><b id="hNext">—</b></div>
+  <div class="row"><span>速度</span><b id="hSpd">0 км/ч</b></div>
+  <div class="row"><span>里程</span><b id="hKm">0 / 0 км</b></div>
+  <div class="row"><span>莫斯科时间 · 当地</span><b id="hClk">--:--</b></div>
+  <div class="row"><span>积分</span><b id="hPts">★ 0</b></div>
+  <div class="row" id="hPlanRow" style="display:none"><span>下一项日程</span><b id="hPlan">—</b></div>
+</div>
+<div id="platUI" class="glass"><span class="l">🚉 站台 · <b id="platN"></b> · <span id="platT"></span></span><button id="platBoard">回到车上</button><button id="platStay">就在这站下车</button></div>
+<div id="walkUI" class="glass"><span class="l">🚶 走动中 · WASD/方向键走 · 拖动看 · 去：</span><span id="walkBtns" style="display:flex;gap:6px"></span></div>
+<div id="cross"></div>
+<div id="lockHint">点击画面锁定视角 · 鼠标直接转头 · Esc 或 ` 键释放鼠标</div>
+<div id="walkHint"></div>
+<div id="planToast" class="glass"><div id="ptT"></div><div class="btns"><button id="ptN">没完成</button><button class="primary" id="ptY">完成了 ✅</button></div></div>
+
+<div id="views" class="glass">
+  <button data-v="cabin" class="on">车厢</button><button data-v="outside">车外</button><button data-v="map">线路图</button><button id="planV" title="旅途日程（P）">日程</button><button id="fs" title="全屏">⤢</button>
+</div>
+
+<aside id="plan" class="glass">
+  <h1><span class="logo">РЖД</span> 俄铁番茄钟</h1>
+  <div class="sub">俄罗斯主干线 · 3D · 坐多久就是多久</div>
+  <div class="pts"><span>我的积分</span><span id="pPts">★ 0</span></div>
+  <h2>行程</h2>
+  <label>线路</label><select id="selLine"></select>
+  <div class="grid2"><div><label>出发站</label><select id="selFrom"></select></div><div><label>到达站</label><select id="selTo"></select></div></div>
+  <div id="here"></div>
+  <div class="sum" id="sum"></div>
+  <button id="planBtn">🗓 规划这段旅途的日程</button>
+  <div class="err" id="err"></div>
+  <h2>车厢等级</h2>
+  <div class="cars" id="cars"></div>
+  <button class="primary go" id="go">检票上车</button>
+  <h2>设置</h2>
+  <div class="grid2">
+    <div><label>专注（分钟）</label><input id="sF" type="number" min="5" max="90"></div>
+    <div><label>休息（分钟）</label><input id="sB" type="number" min="1" max="30"></div>
+    <div><label>光照</label><select id="sLight"><option value="train">列车所在地真实时间</option><option value="local">我这里的时间</option><option value="day">固定白天</option><option value="dusk">固定黄昏</option><option value="night">固定夜晚</option></select></div>
+    <div><label>天气</label><select id="sWx"><option value="auto">随机（按季节）</option><option value="clear">晴</option><option value="cloudy">多云</option><option value="rain">雨</option><option value="snow">雪</option><option value="fog">雾</option></select></div>
+    <div><label>季节</label><select id="sSea"><option value="auto">按真实日期</option><option value="summer">夏</option><option value="autumn">秋</option><option value="winter">冬</option><option value="spring">春</option></select></div>
+    <div><label>画质</label><select id="sQ"><option value="high">高</option><option value="mid">中</option><option value="low">低</option></select></div>
+  </div>
+  <label>音量</label><input id="sVol" type="range" min="0" max="1" step=".05">
+  <div style="display:flex;gap:8px;margin:10px 0 4px"><button id="sExp" style="flex:1">复制存档码</button><button id="sImp" style="flex:1">粘贴存档码</button></div>
+  <div style="color:var(--mute);font-size:12px;margin-bottom:6px">把进度搬到另一台设备或另一个版本：这边复制，那边粘贴。</div>
+  <label style="display:flex;align-items:center;gap:8px;color:#cfd6dd"><input id="sTts" type="checkbox" style="width:auto"> 俄语广播（语音）</label>
+  <h2>乘务员时刻表（按你的时间）</h2>
+  <div class="staff" id="staffList"></div>
+  <h2>乘车记录</h2>
+  <div class="hist" id="hist"></div>
+  <div class="kbd">拖动画面转头看 · 滚轮缩放 · <b>1</b><b>2</b><b>3</b> 切换视角 · <b>K</b> 窗帘 · <b>T</b> 喝茶 · <b>E</b> 吃饭/使用 · <b>M</b> 点餐 · <b>C</b> 收餐 · <b>Z</b> 睡觉/起床 · <b>Shift</b> 起身走动（WASD） · <b>P</b> 旅途日程</div>
+</aside>
+<button id="toggle" class="glass">☰ 行程</button>
+
+<div id="deck" class="glass">
+  <div class="art" id="dArt"></div>
+  <div class="meta"><div class="t" id="dT">没有磁带</div><div class="a" id="dA">点 ⚙ 连接 Spotify</div>
+    <div class="ctl"><button id="kPrev">⏮</button><button id="kPlay">⏯</button><button id="kNext">⏭</button><button id="kCfg">⚙</button></div></div>
+</div>
+
+<div id="sleep"><div class="card"><div class="moon">🌙</div><div class="t">睡觉中 · Спокойной ночи</div><div class="w">07:00 起床 · 还有 <b id="slLeft">—</b></div><div class="n" id="slNext"></div><div class="h">番茄钟已暂停 · 按 Z 醒来</div></div></div>
+<div id="sub" class="glass"><div class="ru" id="subRu"></div><div class="zh" id="subZh"></div></div>
+<div id="bubble"></div>
+<div id="map"><svg id="mapSvg"></svg><div id="mapCtl" class="glass"><button id="mapIn" title="放大">＋</button><span id="mapZ">1×</span><button id="mapOut" title="缩小">－</button><button id="mapFollow" title="跟随列车">◎</button><button id="mapAll" title="全图">⤢</button></div></div>
+
+<dialog id="dlgMenu"><div class="box glass">
+  <div class="mh"><div><h3 id="mT" style="display:inline">菜单</h3><span class="ru" id="mRu">Меню</span></div><div class="pts" id="mPts">★ 0</div></div>
+  <div class="note" id="mNote"></div>
+  <div id="mGrid"></div>
+  <div class="foot"><span>Вагон-ресторан · 餐车</span><button id="mNo">不用了，谢谢</button></div>
+</div></dialog>
+<dialog id="dlgAsk"><div class="box glass" style="max-width:420px"><div id="askT" class="sum" style="font-size:14.5px;line-height:1.6"></div><div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button id="askNo">取消</button><button class="primary" id="askOk">确定</button></div></div></dialog>
+<dialog id="dlgRes"><div class="box glass"><h3 id="rT">到站</h3><div id="rB" class="sum"></div><div style="text-align:right;margin-top:14px"><button class="primary" id="rOk">好的</button></div></div></dialog>
+<dialog id="dlgSp"><div class="box glass"><h3>连接 Spotify</h3>
+  <div class="sum">在 developer.spotify.com 建一个 App，把下面的 Redirect URI 填进去，再把 Client ID 粘贴到这里。控制播放需要 Premium。</div>
+  <label>Redirect URI</label><input id="spR" readonly>
+  <label>Client ID</label><input id="spI">
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px"><button id="spOff">断开</button><button id="spX">关闭</button><button class="primary" id="spOn">连接</button></div></div></dialog>
+
+<div id="loading"><div class="logo">РЖД</div><div class="msg" id="lmsg">正在铺设铁轨…</div></div>
+<link rel="modulepreload" href="./src/world.js">
+<link rel="modulepreload" href="./src/interior.js">
+<link rel="modulepreload" href="./src/train.js">
+<link rel="modulepreload" href="./src/people.js">
+<link rel="modulepreload" href="./src/tex.js">
+<link rel="modulepreload" href="./src/audio.js">
+<link rel="modulepreload" href="./src/data.js">
+<link rel="modulepreload" href="./src/food.js">
+<link rel="modulepreload" href="./src/planner.js">
+<link rel="modulepreload" href="./src/bend.js">
+<link rel="modulepreload" href="./vendor/three/build/three.core.js">
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

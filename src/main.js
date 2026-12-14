@@ -1,0 +1,1704 @@
+import * as THREE from 'three';
+import { BEND, BEND_N } from './bend.js';
+import { Sky } from 'three/addons/objects/Sky.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { LINES, CARS, STAFF, MENU, mkRoute, routeAt, geoAt, sunPos, seasonOf, REGIONS, clamp, lerp, curveAt, bendOffsets } from './data.js';
+import * as T from './tex.js';
+import { buildInterior, updateRain, HW } from './interior.js';
+import { World } from './world.js';
+import { buildTrain, makeFreight, setTrainLights } from './train.js';
+import { makePerson, tray, scanner, teaGlass } from './people.js';
+import { Sound, say } from './audio.js';
+import { makeDish, makeUtensil, makeMorsel, addLeftovers, SNACKS, makeSnack } from './food.js';
+import { Planner, PT, fmtHM, blockAt, nextBlock } from './planner.js';
+
+const $ = s => document.querySelector(s), QP = new URLSearchParams(location.search);
+const XS = Math.max(1, +QP.get('x') || 1);              // debug time acceleration
+const FLOOR = 1.33;                                       // car floor above rail top
+const TRAIN_NAME = { okt: 'Красная стрела', trs: 'Россия', mur: 'Арктика', sev: 'Поморье', gor: 'Нижегородец', yug: 'Тихий Дон', bel: 'Смоленск' };
+
+// ---------------- persistent state ----------------
+const DEF = { pts: 0, owned: { seat: 1 }, car: 'seat', line: 'okt', from: 'okt0', to: 'okt4', hist: [], focus: 25, brk: 5, vol: .7, tts: true, light: 'train', wx: 'auto', sea: 'auto', q: 'high', spClient: '', spTok: null };
+const S = Object.assign({}, DEF, JSON.parse((window.__LS || localStorage).getItem('rzd3d') || '{}'));
+const save = () => { try { (window.__LS || localStorage).setItem('rzd3d', JSON.stringify(S)); } catch (e) {} };
+const ST = {}; LINES.forEach(l => l.stations.forEach(s => ST[s.id] = s));
+const CAR = id => CARS.find(c => c.id === id) || CARS[0];
+
+// ---------------- renderer ----------------
+const canvas = $('#gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', logarithmicDepthBuffer: true });
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .8;
+T.setAniso(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, .03, 16000); camera.rotation.order = 'YXZ';
+const Q = { high: { pr: Math.min(devicePixelRatio, 2), sh: 2048, samples: 4 }, mid: { pr: Math.min(devicePixelRatio, 1.5), sh: 2048, samples: 4 }, low: { pr: 1, sh: 1024, samples: 0 } };
+let composer, bloom, grade;
+function setupComposer() {
+  const q = Q[S.q] || Q.high; renderer.setPixelRatio(q.pr); renderer.setSize(innerWidth, innerHeight);
+  const rt = new THREE.WebGLRenderTarget(innerWidth * q.pr, innerHeight * q.pr, { type: THREE.HalfFloatType, samples: q.samples });
+  composer = new EffectComposer(renderer, rt);
+  composer.addPass(new RenderPass(scene, camera));
+  bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), .12, .35, 2.5); composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  grade = new ShaderPass({
+    uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uVig: { value: .32 }, uGrain: { value: .012 }, uWarm: { value: 0 } },
+    vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+    fragmentShader: `uniform sampler2D tDiffuse;uniform float uTime,uVig,uGrain,uWarm;varying vec2 vUv;
+      float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+      void main(){vec2 d=vUv-.5;vec3 c=texture2D(tDiffuse,vUv).rgb;
+      c*=1.-uVig*smoothstep(.25,.85,length(d*vec2(1.,.85)));c+= (h(vUv*1000.+uTime)-.5)*uGrain;c=mix(c,c*vec3(1.08,1.0,.84),uWarm);gl_FragColor=vec4(c,1.);}`
+  });
+  composer.addPass(grade);
+  sun && (sun.shadow.mapSize.set(q.sh, q.sh), sun.shadow.map && (sun.shadow.map.dispose(), sun.shadow.map = null));
+}
+
+// ---------------- sky & light ----------------
+const sky = new Sky(); sky.scale.setScalar(13000); scene.add(sky);
+const SU = sky.material.uniforms; SU.mieCoefficient.value = .005; SU.mieDirectionalG.value = .8;
+const envScene = new THREE.Scene(); const sky2 = new Sky(); sky2.material = sky.material; sky2.scale.setScalar(80); envScene.add(sky2);
+const pmrem = new THREE.PMREMGenerator(renderer); let envRT = null, envT = -99, lastSunY = 9;
+const sun = new THREE.DirectionalLight('#fff6ea', 3); sun.castShadow = true;
+sun.shadow.bias = -.0004; sun.shadow.normalBias = .025; scene.add(sun, sun.target);
+const hemi = new THREE.HemisphereLight('#bcd4ff', '#5a6a45', .5); scene.add(hemi);
+scene.fog = new THREE.FogExp2('#b9c8d6', .00018);
+// stars + moon
+const stars = (() => { const n = 2500, p = new Float32Array(n * 3), r = T.rng(5); for (let i = 0; i < n; i++) { const th = r() * Math.PI * 2, ph = Math.acos(r() * .95), R = 9000; p.set([R * Math.sin(ph) * Math.cos(th), R * Math.cos(ph), R * Math.sin(ph) * Math.sin(th)], i * 3); } const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(p, 3)); return new THREE.Points(g, new THREE.PointsMaterial({ color: '#ffffff', size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false })); })();
+scene.add(stars);
+const moon = new THREE.Mesh(new THREE.CircleGeometry(80, 32), new THREE.MeshBasicMaterial({ color: '#f4f1e2', fog: false, transparent: true, opacity: 0 })); scene.add(moon);
+
+setupComposer();
+
+// ---------------- world / train / interior ----------------
+let world, interior = null, train = null;
+const interiorRoot = new THREE.Group(); interiorRoot.position.y = FLOOR; scene.add(interiorRoot);
+const sound = new Sound(); sound.vol = S.vol;
+
+// weather particles (only outside the car)
+const rainGeo = new THREE.BufferGeometry(), RN = 2400, rainPos = new Float32Array(RN * 6);
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+const rain = new THREE.LineSegments(rainGeo, new THREE.LineBasicMaterial({ color: '#c8d2dc', transparent: true, opacity: .45 })); rain.frustumCulled = false; scene.add(rain);
+const snowGeo = new THREE.BufferGeometry(), SN = 3500, snowPos = new Float32Array(SN * 3);
+snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({ color: '#ffffff', size: .07, transparent: true, opacity: .9, depthWrite: false })); snow.frustumCulled = false; scene.add(snow);
+const seedPart = () => { const r = Math.random; for (let i = 0; i < RN; i++) { const z = (r() < .5 ? -1 : 1) * (1.8 + r() * 40); rainPos.set([(r() - .3) * 90, r() * 22 - 2, z], i * 6); } for (let i = 0; i < SN; i++) snowPos.set([(r() - .3) * 90, r() * 22 - 2, (r() < .5 ? -1 : 1) * (1.8 + r() * 40)], i * 3); };
+seedPart();
+
+// ---------------- runtime state ----------------
+let view = 'cabin', stage = 'idle', ride = null, scn = null;   // scn = scripted scene
+let dist = 0, speed = 0, rideT = 0, last = performance.now(), NOW = 0;
+let weather = 'clear', season = 'summer';
+const look = { yaw: 0, pitch: -.08, fov: 62, drag: false, turn: 0, turnTarget: null, orbitAz: .75, orbitEl: .16, orbitR: 34, autoOrbit: true };
+let conductor = null;
+
+// ---------------- helpers: subtitle / announce / bubble ----------------
+let subT = 0;
+function sub(ru, zh = '', dur = 7) { $('#subRu').textContent = ru; $('#subZh').textContent = zh; $('#sub').classList.add('on'); subT = dur; }
+function announce(ru, zh = '', chime = true) { if (ride && ride.sleep) { sub(ru, zh, 5); return; } if (chime) sound.chime(); if (S.tts) setTimeout(() => say(ru), chime ? 1300 : 0); sub(ru, zh, Math.max(7, ru.length / 12)); }
+let bubbleObj = null, bubbleT = 0;
+function bubble(obj, text, dur = 3) { bubbleObj = obj; bubbleT = dur; $('#bubble').textContent = text; $('#bubble').classList.add('on'); }
+const fade = on => $('#fade').classList.toggle('on', on);
+
+// ---------------- route / world setup ----------------
+function currentRoute() { const a = ST[S.from], b = ST[S.to]; return mkRoute(a, b, S.car); }
+function setupInterior(cls) {
+  if (interior) { interiorRoot.remove(interior.group); interior.group.traverse(o => { if (o.geometry) o.geometry.dispose(); }); }
+  walkers.forEach(w => interiorRoot.remove(w.p.root)); walkers = [];
+  foods.length = 0; moves.length = 0; eating = null; lapOut = false; drink = null;
+  interior = buildInterior(cls); interiorRoot.add(interior.group);
+  interior.group.traverse(o => { if (o.isMesh && o.material && 'envMapIntensity' in o.material) o.material.envMapIntensity = o.material.metalness > .5 ? .6 : .32; });
+  conductor = makePerson({ kind: 'conductor' }); conductor.root.visible = false; interiorRoot.add(conductor.root);
+  sound.setNoise(CAR(cls).noise);
+  setTape(lastTape);
+}
+function setupTrain(route, cls) {
+  if (train) scene.remove(train);
+  train = buildTrain(route && !route.err ? (cls === 'seat' ? route.line.trainDay : 'night') : 'Ласточка', cls); scene.add(train);
+}
+function prepareWorld(route) {
+  if (!route || route.err) return;
+  const g = geoAt(route, 0);
+  season = S.sea === 'auto' ? seasonOf(new Date(), g.lat) : S.sea;
+  const reg = REGIONS[route.a.region] || REGIONS.central;
+  world.setSeason(season, reg.soil);
+  world.setRoute(route, (hashStr(route.a.id + route.b.id) ^ (S.car.length * 977)) >>> 0);
+  dist = 0; world.update(0, 0, 0);
+}
+const hashStr = s => { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+function pickWeather() {
+  if (S.wx !== 'auto') return S.wx;
+  const r = Math.random();
+  if (season === 'winter') return r < .4 ? 'snow' : r < .7 ? 'cloudy' : r < .78 ? 'fog' : 'clear';
+  if (season === 'autumn') return r < .3 ? 'rain' : r < .6 ? 'cloudy' : r < .7 ? 'fog' : 'clear';
+  if (season === 'spring') return r < .2 ? 'rain' : r < .45 ? 'cloudy' : 'clear';
+  return r < .15 ? 'rain' : r < .35 ? 'cloudy' : 'clear';
+}
+
+// ---------------- sun / sky update ----------------
+function bearing(a, b) { const r = Math.PI / 180, y = Math.sin((b.lon - a.lon) * r) * Math.cos(b.lat * r), x = Math.cos(a.lat * r) * Math.sin(b.lat * r) - Math.sin(a.lat * r) * Math.cos(b.lat * r) * Math.cos((b.lon - a.lon) * r); return Math.atan2(y, x); }
+const sunDir = new THREE.Vector3(); let sunAlt = .6, nightK = 0, tunnelK = 0;
+function updateSky(dt) {
+  const r = ride ? ride.route : previewRoute; if (!r || r.err) return;
+  const km = dist / 1000, g = geoAt(r, km), p = r.pts; let i = 0; while (i < p.length - 2 && p[i + 1].km < km) i++;
+  const head = bearing(p[i].st, p[Math.min(i + 1, p.length - 1)].st);
+  let alt, d;
+  if (S.light === 'day') { alt = .7; d = -1.0; } else if (S.light === 'dusk') { alt = .07; d = -1.3; } else if (S.light === 'night') { alt = -.35; d = 0; }
+  else {
+    let date = new Date(Date.now() + (XS > 1 ? rideT * 0 : 0));
+    if (QP.get('clock')) { const [h, m] = QP.get('clock').split(':').map(Number); date = new Date(); date.setHours(h, m + (performance.now() / 60000) * XS, 0); }
+    if (S.light === 'local') date = new Date(date.getTime() - date.getTimezoneOffset() * 60000 - g.lon / 15 * 3600000);
+    const sp = sunPos(date, g.lat, g.lon); alt = sp.alt; d = (sp.az + Math.PI) - head - curveAt(r, dist).th;
+  }
+  sunAlt = alt;
+  sunDir.set(Math.cos(d) * Math.cos(alt), Math.sin(alt), Math.sin(d) * Math.cos(alt));
+  SU.sunPosition.value.copy(sunDir);
+  const wxCov = { clear: .12, cloudy: .62, rain: .93, snow: .9, fog: .5 }[weather], wxDim = { clear: 1, cloudy: .55, rain: .22, snow: .3, fog: .35 }[weather];
+  SU.cloudCoverage.value = wxCov; SU.cloudDensity.value = weather === 'clear' ? .35 : .75; SU.turbidity.value = weather === 'clear' ? 2.6 : 8; SU.rayleigh.value = weather === 'clear' ? 1.4 : 2.4; SU.time.value += dt * 40;
+  const sa = Math.sin(alt), dayK = THREE.MathUtils.smoothstep(sa, -.12, .15);
+  nightK = 1 - dayK;
+  // sun light (or moonlight)
+  const low = THREE.MathUtils.smoothstep(sa, 0, .35);
+  sun.color.set('#ffb070').lerp(new THREE.Color('#fff4e6'), low);
+  sun.intensity = Math.max(0, THREE.MathUtils.smoothstep(sa, -.02, .2)) * 3.3 * wxDim * (1 - tunnelK);
+  if (sa < -.02) { sun.color.set('#9fb4ff'); sun.intensity = .18 * nightK * (1 - tunnelK) * wxDim; }
+  hemi.intensity = (.06 + .3 * dayK * (.5 + wxDim * .5)) * (1 - tunnelK * .9) * (inCabin() ? .3 : 1);
+  hemi.color.set(inCabin() ? '#ffe2b8' : weather === 'clear' ? '#bcd4ff' : '#c7ccd2'); hemi.groundColor.set(season === 'winter' ? '#c8d0dc' : '#5a6a45');
+  // fog colour/density
+  const fc = new THREE.Color(weather === 'clear' ? '#a9bccf' : '#8f979f').lerp(new THREE.Color('#e7b48a'), (1 - low) * dayK * (weather === 'clear' ? .8 : .3)).lerp(new THREE.Color('#0a0e16'), nightK);
+  if (tunnelK > 0) fc.lerp(new THREE.Color('#050505'), tunnelK);
+  scene.fog.color.copy(fc); scene.fog.density = { clear: .00012, cloudy: .0002, rain: .00045, snow: .0006, fog: .0018 }[weather];
+  stars.material.opacity = Math.max(0, nightK - .3) * (weather === 'clear' ? 1 : .15);
+  moon.material.opacity = stars.material.opacity; moon.position.set(-sunDir.x * 8000, Math.abs(sunDir.y) * 8000 + 1500, -sunDir.z * 8000 - 3000); moon.lookAt(camera.position);
+  // environment map refresh
+  if (NOW - envT > 25 || Math.abs(sunDir.y - lastSunY) > .03) {
+    envT = NOW; lastSunY = sunDir.y; SU.showSunDisc.value = 0; const old = envRT; envRT = pmrem.fromScene(envScene, 0, .1, 200); scene.environment = envRT.texture; SU.showSunDisc.value = 1; if (old) old.dispose();
+  }
+  scene.environmentIntensity = (.05 + .3 * dayK) * (1 - tunnelK * .85) * (inCabin() ? .3 : 1);
+  world.setNight(nightK);
+  setTrainLights(Math.min(1, Math.max(THREE.MathUtils.smoothstep(nightK, .2, .8) * (ride || stage === 'boarding' ? 1 : .8), tunnelK) * 1.0 + .06));
+}
+
+// ---------------- camera ----------------
+const camTarget = new THREE.Vector3(), tmpV = new THREE.Vector3();
+function updateCamera(dt) {
+  const moving = speed > .5;
+  if (scn && scn.cam) { scn.cam(dt); return; }
+  if (plat) { platCamera(dt); return; }
+  if (view === 'cabin' && interior) {
+    const e = interior.eye, vib = moving ? Math.min(1, speed / 40) : 0;
+    const bobY = Math.sin(NOW * 7.3) * .0025 * vib + Math.sin(NOW * 1.3) * .004 * vib, bobX = Math.sin(NOW * 2.1) * .004 * vib;
+    camera.position.set(e.x + bobX, FLOOR + e.y + bobY, e.z + Math.sin(NOW * 1.7) * .006 * vib);
+    let h = -Math.PI / 2 + interior.baseYaw + look.yaw;
+    if (walk) walkCamera(dt, vib);
+    else if (look.turnTarget) {             // turn head toward a person
+      tmpV.copy(look.turnTarget).sub(camera.position); const ht = Math.atan2(-tmpV.x, -tmpV.z);
+      let dh = ht - h; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+      look.turn = Math.min(1, look.turn + dt * 1.3); h += dh * easeIO(look.turn);
+      camera.rotation.set(look.pitch * (1 - easeIO(look.turn)) + .02 * easeIO(look.turn), h, Math.sin(NOW * 1.1) * .002 * vib);
+    } else {
+      if (look.turn > 0) { look.turn = Math.max(0, look.turn - dt * 1.1); }
+      let pit = look.pitch;
+      const ef = eatFocus();
+      if (eatLook > .01 && ef) {
+        ef.getWorldPosition(tmpV).sub(camera.position); const yT = Math.atan2(-tmpV.x, -tmpV.z), pT = Math.atan2(tmpV.y, Math.hypot(tmpV.x, tmpV.z)) + .14;
+        let dh = yT - h; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); h += dh * eatLook * .65; pit += (pT - pit) * eatLook * .85;
+      }
+      camera.rotation.set(pit + drinkHead, h, Math.sin(NOW * 1.1) * .002 * vib);
+      if (chewK > 0) camera.position.y += Math.abs(Math.sin(NOW * 8.5)) * .0022 * Math.min(1, chewK);
+    }
+    camera.fov += (look.fov - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix();
+    sun.target.position.set(e.x + 1, FLOOR, 0); sun.position.copy(sun.target.position).addScaledVector(sunDir, 40);
+    const sc = sun.shadow.camera; if (sc.right !== 8) { sc.left = -8; sc.right = 8; sc.top = 8; sc.bottom = -8; sc.near = 1; sc.far = 90; sc.updateProjectionMatrix(); }
+    // asleep: head down on the pillow, lying on the side facing the window
+    const sk = ride && !walk ? easeIO(ride.sleepK) : 0;
+    if (sk > 0) {
+      const berth = interior.cls !== 'seat';
+      camera.position.y -= (berth ? .5 : .16) * sk; camera.position.z += (berth ? .1 : 0) * sk; camera.position.x += (berth ? -.05 : 0) * sk;
+      camera.rotateZ((berth ? .55 : .14) * sk); camera.rotateX(-.05 * sk);
+    }
+    // the whole car (and our head in it) rolls with the body; the world outside appears to tilt
+    camera.position.y -= FLOOR; camera.position.applyAxisAngle(XAX, body.roll); camera.position.y += FLOOR;
+    camera.quaternion.premultiply(qRoll.setFromAxisAngle(XAX, body.roll));
+  } else if (view === 'outside') {
+    if (look.autoOrbit) look.orbitAz += dt * .02;
+    const cx = train ? train.userData.frontX - 16 : 4, cy = 2.4;
+    camera.position.set(cx + Math.cos(look.orbitAz) * look.orbitR * Math.cos(look.orbitEl), cy + Math.sin(look.orbitEl) * look.orbitR, Math.sin(look.orbitAz) * look.orbitR * Math.cos(look.orbitEl));
+    camera.position.y = Math.max(camera.position.y, -.2 + 1.2);
+    camera.lookAt(cx, cy, 0); camera.fov += (55 - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix();
+    sun.target.position.set(0, 0, 0); sun.position.copy(sunDir).multiplyScalar(120);
+    const sc = sun.shadow.camera; if (sc.right !== 70) { sc.left = -70; sc.right = 70; sc.top = 40; sc.bottom = -40; sc.near = 1; sc.far = 300; sc.updateProjectionMatrix(); }
+  }
+}
+const eatFocus = () => eating ? (eating.bite && eating.bite.obj && false ? eating.bite.obj : eating.f.obj) : null;
+const inCabin = () => (scn ? scn.inside : view === 'cabin');
+// ---- curves: track bending, superelevation (cant) and body sway ----
+const body = { roll: 0, vel: 0, k: 0 }, XAX = new THREE.Vector3(1, 0, 0), qRoll = new THREE.Quaternion();
+function curveTick(dt) {
+  const r = ride ? ride.route : previewRoute;
+  bendOffsets(r && !r.err ? r : null, dist, BEND.uBend.value, BEND.uBendX0.value, BEND.uBendStep.value);
+  const c = r && !r.err ? curveAt(r, dist) : { k: 0 };
+  body.k = c.k;
+  const vd = r && r.vmax ? r.vmax / 3.6 * .75 : 30;
+  const cant = Math.sign(c.k) * Math.min(.09, Math.abs(c.k) * vd * vd / 9.81);      // superelevation leans the car into the curve
+  const aU = c.k * speed * speed - 9.81 * cant;                                         // unbalanced lateral acceleration
+  const target = cant - aU * .014;                                                       // suspension lets the body lean outward a little
+  body.vel += ((target - body.roll) * 7 - body.vel * 2.0) * dt;                          // under-damped: sways when entering a curve
+  if (speed > 3 && Math.random() < dt * 2.5) body.vel += (Math.random() - .5) * .006 * Math.min(1, speed / 40) * (interior ? (CAR(interior.cls).noise + .4) : 1);
+  body.roll += body.vel * dt;
+}
+const easeIO = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+
+// ---------------- mouse lock: while riding, the cursor is hidden and the mouse turns the head; Esc frees it ----------------
+// In the Mac app the shell does it natively (hides the cursor, detaches it, sends raw deltas back); in a browser it is the Pointer Lock API.
+const NATIVE_MOUSE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mouse);
+const ml = { on: false, want: true };
+function mlAllowed() { return !!ride && (stage === 'riding' || stage === 'arrived') && view === 'cabin' && !scn && !document.querySelector('dialog[open]') && !$('#map').classList.contains('on'); }
+function lookDelta(dx, dy) {
+  if (plat) { plat.yaw -= dx * .0032; plat.pitch = clamp(plat.pitch - dy * .0028, -1.1, .9); return; }
+  if (view === 'cabin' && walk) { walk.yaw -= dx * .0032; walk.pitch = clamp(walk.pitch - dy * .0028, -1.1, .9); walk.turnTo = undefined; }
+  else if (view === 'cabin') { look.yaw = clamp(look.yaw - dx * .0028, -2.4, 2.0); look.pitch = clamp(look.pitch - dy * .0024, -.9, .7); }
+}
+function lockMouse() {
+  if (ml.on || !mlAllowed()) return;
+  ml.want = true;
+  if (NATIVE_MOUSE) { window.webkit.messageHandlers.mouse.postMessage({ lock: true }); setLocked(true); }
+  else { try { const r = canvas.requestPointerLock && canvas.requestPointerLock(); r && r.catch && r.catch(() => {}); } catch (e) {} }
+}
+function unlockMouse(keepWant) {
+  if (!keepWant) ml.want = false;
+  if (!ml.on) return;
+  if (NATIVE_MOUSE) { window.webkit.messageHandlers.mouse.postMessage({ lock: false }); setLocked(false); }
+  else if (document.pointerLockElement) document.exitPointerLock();
+}
+function setLocked(on) { ml.on = on; document.body.classList.toggle('mlock', on); lockHint(); }
+function lockHint() { const h = $('#lockHint'); if (h) h.classList.toggle('on', !ml.on && mlAllowed()); }
+document.addEventListener('pointerlockchange', () => { const on = document.pointerLockElement === canvas; if (!on && ml.on && !ml.keep) ml.want = false; ml.keep = false; setLocked(on); });
+window.__mouseDelta = (dx, dy) => { if (ml.on) lookDelta(dx, dy); };
+window.__mouseUnlocked = () => { if (ml.on) { ml.want = false; setLocked(false); } };   // Esc / window lost focus, from the Mac shell
+// Esc frees the mouse; ` (top-left, where iPad keyboards without Esc have it) does too
+addEventListener('keydown', e => { if ((e.key === 'Escape' || e.code === 'Backquote' || e.key === '`' || e.key === '~') && ml.on) { unlockMouse(); e.preventDefault(); } });
+function mlTick() {
+  if (ml.on && !mlAllowed()) { ml.keep = true; unlockMouse(true); }          // a dialog / map / cutscene: free the cursor, come back afterwards
+  else if (!ml.on && ml.want && NATIVE_MOUSE && mlAllowed() && document.hasFocus()) lockMouse();
+  lockHint();
+}
+
+// input
+canvas.addEventListener('pointerdown', e => { if (ml.on) return; if (mlAllowed()) { sound.init(); lockMouse(); return; } look.drag = { x: e.clientX, y: e.clientY }; look.autoOrbit = false; sound.init(); canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener('pointermove', e => {
+  if (ml.on && !NATIVE_MOUSE) { lookDelta(e.movementX || 0, e.movementY || 0); return; }
+  if (!look.drag) return; const dx = e.clientX - look.drag.x, dy = e.clientY - look.drag.y; look.drag = { x: e.clientX, y: e.clientY };
+  if (plat) { plat.yaw -= dx * .0045; plat.pitch = clamp(plat.pitch - dy * .0035, -1.1, .9); }
+  else if (view === 'cabin' && walk) { walk.yaw -= dx * .0045; walk.pitch = clamp(walk.pitch - dy * .0035, -1.1, .9); walk.turnTo = undefined; }
+  else if (view === 'cabin') { look.yaw = clamp(look.yaw - dx * .004, -2.4, 2.0); look.pitch = clamp(look.pitch - dy * .003, -.9, .7); }
+  else { look.orbitAz -= dx * .005; look.orbitEl = clamp(look.orbitEl + dy * .004, .02, 1.3); }
+});
+addEventListener('pointerup', () => look.drag = false);
+canvas.addEventListener('wheel', e => { if (view === 'cabin') look.fov = clamp(look.fov + e.deltaY * .03, 30, 80); else look.orbitR = clamp(look.orbitR + e.deltaY * .03, 8, 140); }, { passive: true });
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); });
+let blindT = 0;
+addEventListener('keydown', e => { if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return; if (e.key === 'k' || e.key === 'K') { blindT = blindT > .5 ? 0 : 1; sound.init(); sound.blind && sound.blind(); } if (e.key === 't' || e.key === 'T') { sound.init(); if (!walk) drinkTea(); } if (e.key === 'e' || e.key === 'E') { sound.init(); if (plat) { if (plat.near) boardAgain(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); } if (e.key === 'Shift' && !e.repeat) { sound.init(); if (plat) sub('', plat.near ? '按 E 回到车上' : '你在站台上——走回车门口按 E 上车', 2.5); else toggleWalk(); } if (e.key === 'p' || e.key === 'P') openPlanner(); if (e.key === 'c' || e.key === 'C') { sound.init(); collectMeal(); } if (e.key === 'm' || e.key === 'M') { sound.init(); orderMeal(); } if (e.key === 'z' || e.key === 'Z') { sound.init(); toggleSleep(); } if (e.key === '1') setView('cabin'); if (e.key === '2') setView('outside'); if (e.key === '3') setView('map'); });
+
+function setView(v) {
+  if (v === 'map') { $('#map').classList.add('on'); drawMap(); } else $('#map').classList.remove('on');
+  if (v !== 'map') view = v;
+  document.querySelectorAll('#views button[data-v]').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  applyVisibility();
+}
+function applyVisibility() {
+  const inside = (scn ? scn.inside : view === 'cabin' && !plat);
+  interiorRoot.visible = inside; if (train) train.visible = !inside;
+  rain.visible = weather === 'rain'; snow.visible = weather === 'snow';
+}
+document.querySelectorAll('#views button[data-v]').forEach(b => b.onclick = () => { sound.init(); setView(b.dataset.v); });
+$('#fs').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); };
+
+// ---------------- pomodoro ----------------
+function phaseAt(t) { const F = S.focus * 60, B = S.brk * 60, c = F + B, k = Math.floor(t / c), r = t - k * c; return r < F ? { ph: 'focus', left: F - r, k, total: F } : { ph: 'break', left: c - r, k, total: B }; }
+const fmt = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(ss).padStart(2, '0'); };
+const PTS_X = 5;                                          // earning multiplier (all sources)
+function award(n, why) { S.pts = Math.round((S.pts + n) * 10) / 10; save(); updateUI(); if (why) sub(`+${n} ★`, why, 3); }
+
+// ---------------- scripted scenes ----------------
+function runScene(def) {
+  scn = Object.assign({ t: 0, cues: [], inside: true }, def); scn.cues = scn.cues.map(c => ({ at: c[0], f: c[1], done: false }));
+  applyVisibility();
+}
+function sceneTick(dt) {
+  if (!scn) return; if (!scn.hold) scn.t += dt;
+  for (const c of scn.cues) if (!c.done && scn.t >= c.at) { c.done = true; c.f(); }
+  scn.tick && scn.tick(dt, scn.t);
+  if (scn.t >= scn.dur) { const done = scn.after; scn = null; applyVisibility(); done && done(); }
+}
+// conductor placement in car-local coordinates
+function conductorTo(x, z, rotY, poseName, t) { conductor.root.visible = true; conductor.root.position.set(x, 0, z); conductor.root.rotation.y = rotY; conductor.pose(poseName, t); }
+function headWorld(p) { return p.head.getWorldPosition(new THREE.Vector3()); }
+
+// boarding on the platform
+function boardingScene(route) {
+  const doorX = 11.15, platY = .9;
+  const actor = makePerson({ kind: 'conductor' }); scene.add(actor.root); actor.root.position.set(doorX + .6, platY, -2.25); actor.root.rotation.y = .5;
+  actor.hold('R', scanner());
+  const carNo = route.day ? 3 : 6, seatNo = route.day ? 24 : 15;
+  runScene({
+    dur: 11, inside: false,
+    cam: (dt) => { const t = scn.t; camera.position.set(doorX + 4.2 - Math.min(t, 6) * .25, platY + 1.62 + Math.sin(t * 2) * .01, -4.6 + Math.min(t, 6) * .12); camera.lookAt(doorX + .6, platY + 1.45, -2.1); camera.fov = 50; camera.updateProjectionMatrix(); sun.target.position.set(doorX, 0, -3); sun.position.copy(sunDir).multiplyScalar(60).add(sun.target.position); },
+    tick: (dt, t) => { actor.pose(t > 2.4 && t < 6.2 ? 'scan' : t > 6.6 && t < 8.6 ? 'wave' : 'stand', t, 1); actor.root.lookAt(camera.position.x, platY, camera.position.z); },
+    cues: [
+      [.3, () => { fade(false); sub('Здравствуйте! Ваш билет и паспорт, пожалуйста.', '您好！请出示车票和护照。', 4); if (S.tts) say('Здравствуйте! Ваш билет и паспорт, пожалуйста.'); bubbleT = 0; }],
+      [4.2, () => { sound.beep(true); }],
+      [5.0, () => { const s = `Спасибо. Вагон ${carNo}, место ${seatNo}. Проходите, пожалуйста!`; sub(s, `谢谢。${carNo} 号车厢，${seatNo} 号座位。请上车！`, 4); if (S.tts) say(s); }],
+      [9.6, () => fade(true)],
+    ],
+    cleanup: () => scene.remove(actor.root),
+    after: () => { scene.remove(actor.root); departure(); }
+  });
+}
+function departure() {
+  stage = 'riding'; ride.t = 0; rideT = 0; fade(false); setView('cabin');
+  ml.want = true; setTimeout(lockMouse, 400);
+  const r = ride.route, nm = r.day ? r.train : `фирменный поезд «${TRAIN_NAME[r.line.id] || 'Россия'}»`;
+  const next = r.pts[1] ? r.pts.find((p, i) => i > 0 && (p.stop || i === r.pts.length - 1)).st : r.b;
+  setTimeout(() => announce(`Уважаемые пассажиры! ${nm} сообщением ${r.a.name.replace(/ \(.+\)/, '')} — ${r.b.name.replace(/ \(.+\)/, '')} отправляется. Следующая остановка — ${next.name.replace(/ \(.+\)/, '')}. Желаем приятной поездки!`, `列车即将出发：${r.a.zh} → ${r.b.zh}，下一站 ${next.zh}。祝您旅途愉快！`), 600);
+  setTimeout(() => sound.horn(), 3500);
+}
+function arrivalScene() {
+  const r = ride.route, doorX = 11.15, platY = .9;
+  const actor = makePerson({ kind: 'conductor' }); scene.add(actor.root); actor.root.position.set(doorX + .5, platY, -2.2);
+  runScene({
+    dur: 8, inside: false,
+    cam: () => { const t = scn.t; camera.position.set(doorX - 2.5 - t * .35, platY + 1.62, -4.8 - t * .1); camera.lookAt(doorX + .5, platY + 1.5, -2.2); camera.fov = 50; camera.updateProjectionMatrix(); sun.target.position.set(doorX, 0, -3); sun.position.copy(sunDir).multiplyScalar(60).add(sun.target.position); },
+    tick: (dt, t) => { actor.pose(t > 1 && t < 6 ? 'wave' : 'stand', t); actor.root.lookAt(camera.position.x, platY, camera.position.z); },
+    cues: [[.4, () => { fade(false); const s = 'До свидания! Счастливого пути!'; sub(s, '再见！一路顺风！', 4); if (S.tts) say(s); }], [7.2, () => fade(true)]],
+    after: () => { scene.remove(actor.root); fade(false); finishRide(true); }
+  });
+}
+
+// staff visit inside the car (tea, meals, linen, lights out, ticket inspection)
+function staffVisit(kind, ev) {
+  if (!interior || scn) return false;
+  const I = interior, path = I.corridor, stand = I.doorStand, closedDoor = !!I.door && (I.cls === 'kupe' || I.cls === 'sv');
+  const collecting = kind === 'collect';
+  const meal = ev && ev.menu ? MENU[ev.menu] : null; let choice = null, declined = false;
+  const item = kind === 'inspect' ? null : tray(collecting || meal ? 'meal' : ev.item === 'linen' ? 'linen' : ev.item === 'night' ? null : ev.item === 'tea' || ev.item === 'breakfast' ? 'tea' : 'meal');
+  if (item && (collecting || meal)) item.children.filter(c => c.userData.plate).forEach(c => item.remove(c));     // an empty service tray: the chosen dish goes on it
+  let trayTea = null; if (meal && ev.menu === 'breakfast') { trayTea = teaGlass(); trayTea.position.set(.15, .008, -.08); item.add(trayTea); }
+  conductor.hold('L', null); conductor.hold('R', kind === 'inspect' ? scanner() : null);
+  conductor.carry(item || null);
+  const walkPose = item ? 'walkcarry' : 'walk';
+  let reach = 0, handed = false, served = null;
+  const walkIn = 4.2, stay = kind === 'inspect' ? 6.5 : 6, walkOut = 4;
+  const startX = path.x0, endX = stand.x;
+  let doorOpen = 0;
+  runScene({
+    dur: walkIn + stay + walkOut, inside: true,
+    tick: (dt, t) => {
+      if (t < walkIn) { const k = t / walkIn; conductorTo(lerp(startX, endX, k), path.z, startX > endX ? -Math.PI / 2 : Math.PI / 2, walkPose, t); }
+      else if (t < walkIn + stay) {
+        const u = t - walkIn; reach = item && !declined ? Math.max(0, Math.sin(clamp((u - 2.2) / 2, 0, 1) * Math.PI)) : 0;
+        if (item && !handed && !declined && u > (collecting ? 2.9 : 3.0)) {
+          handed = true;
+          if (collecting) clearToTray(item);
+          else if (meal) { if (served) serveDish(served, ev.menu); if (trayTea) { trayTea.visible = false; if (interior.tea && interior.tea.userData.setLevel) interior.tea.userData.setLevel(1); } }
+          else { const glass = item.children.find(c => c.type === 'Group'), plate = item.children.find(c => c.userData.plate); if (glass && ev.item !== 'linen') glass.visible = false; else if (!plate) item.visible = false; }
+        }
+        conductorTo(endX, stand.z, Math.atan2(I.eye.x - endX, I.eye.z - stand.z), kind === 'inspect' ? (u > 1.8 && u < 4 ? 'scan' : 'stand') : item ? 'carry' : 'stand', t, reach);
+      }
+      else { const k = (t - walkIn - stay) / walkOut; conductorTo(lerp(endX, startX < endX ? endX + 6 : endX - 6, k), path.z, startX > endX ? -Math.PI / 2 : Math.PI / 2, walkPose, t); }
+      if (closedDoor) { const tgt = t > walkIn - .8 && t < walkIn + stay + .6 ? 1 : 0; doorOpen += (tgt - doorOpen) * Math.min(1, dt * 3); I.doorOpenK = doorOpen; }
+      // turn head toward her while she is close
+      look.turnTarget = (t > walkIn - 1.4 && t < walkIn + stay + .8) ? headWorld(conductor) : null;
+      const sp = new THREE.Vector3(); if (bubbleObj === conductor) { }
+    },
+    cues: [
+      ...(closedDoor ? [[walkIn - 1.6, () => sound.knock()], [walkIn - .8, () => sound.doorSlide()], [walkIn + stay + .2, () => sound.doorSlide()]] : []),
+      [walkIn + .3, () => {
+        if (kind === 'inspect') { bubble(conductor, 'Ваш билет, пожалуйста'); const s = 'Контроль. Ваш билет, пожалуйста.'; sub(s, '查票。请出示您的车票。', 3); if (S.tts) say(s); }
+        else if (collecting) { bubble(conductor, 'Убрать посуду?'); sub('Можно забрать посуду?', '我来收走餐盘。', 3); }
+        else if (meal) { bubble(conductor, ev.bubble); sub(meal.intro[0], meal.intro[1], 9); if (S.tts) say(meal.intro[0]); }
+        else { bubble(conductor, ev.bubble); announce(ev.ru, ev.zh + ' · ' + staffZh(ev.item), true); }
+      }],
+      ...(meal ? [[walkIn + 1.4, () => {
+        const me = scn; me.hold = true;
+        const free = meal.free && !ride.bf.has(dayIdx());
+        openMenu(ev.menu, free).then(it => {
+          choice = it; declined = !it;
+          if (it && free) ride.bf.add(dayIdx());
+          if (it && item) { served = makeDish(it.dish); served.userData.zh = it.zh; served.position.set(-.04, .008, .01); item.add(served); lapAside(true); }
+          const s = it ? 'Отличный выбор! Приятного аппетита.' : 'Хорошо. Если проголодаетесь — вагон-ресторан в середине поезда.';
+          if (it) sub(s, `好的，这是您的${it.zh}。祝您用餐愉快！`, 4); else sub(s, '好的。饿了的话，餐车在列车中部（按 M 随时点餐）。', 5);
+          bubble(conductor, it ? 'Приятного аппетита!' : 'Хорошо!', 2.5); if (S.tts) say(s); me.hold = false;
+        });
+      }]] : []),
+      ...(kind === 'inspect' ? [[walkIn + 2.4, () => sound.beep(true)], [walkIn + 3.6, () => { const s = 'Спасибо. Приятной поездки!'; bubble(conductor, s, 2.5); if (S.tts) say(s); }]] : [
+        [walkIn + 3.2, () => { if (collecting || meal) return; placeOnTable(ev.item); if (ev.item !== 'night') award(5 * PTS_X, `乘务员服务 +${5 * PTS_X}★`); if (ev.item === 'night') { ride.dim = true; } }]]),
+    ],
+    after: () => { conductor.root.visible = false; conductor.carry(null); look.turnTarget = null; if (I.door) I.doorOpenK = 0; if (collecting) lapAside(false); }
+  });
+  return true;
+}
+const staffZh = it => ({ tea: '乘务员端来了一杯用传统杯托装的热茶和饼干。', breakfast: '早餐：热茶、粥和煎饼。', lunch: '餐车开始供应午餐。', dinner: '晚餐时间，餐车已开放。', linen: '乘务员送来了床单和被套。', night: '车厢灯光调暗，晚安。' }[it] || '');
+function placeOnTable(item) {
+  const g = interior.snack; g.clear();
+  const tb = interior.table, M = (c, r = .7) => new THREE.MeshStandardMaterial({ color: c, roughness: r });
+  if (item === 'tea' || item === 'breakfast') {
+    // a saucer of cookies and a lemon slice next to the tea glass (refilled)
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(.07, .055, .01, 28), M('#f6f4ef', .25)); plate.position.set(tb.x, tb.y + .005, tb.z); g.add(plate);
+    for (let i = 0; i < 4; i++) { const c = new THREE.Mesh(new THREE.CylinderGeometry(.022, .022, .006, 18), M('#c98a3a', .85)); c.position.set(tb.x + Math.cos(i * 1.6) * .03, tb.y + .013 + i * .004, tb.z + Math.sin(i * 1.6) * .03); g.add(c); }
+    const lem = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .004, 16), M('#f2d33a', .5)); lem.position.set(tb.x + .045, tb.y + .012, tb.z - .03); g.add(lem);
+    if (interior.tea && interior.tea.userData.setLevel) interior.tea.userData.setLevel(1);
+  } else if (item === 'linen') { const p = new THREE.Mesh(new THREE.BoxGeometry(.3, .07, .22), M('#f1f1ef', .9)); p.position.set(tb.x, tb.y + .035, tb.z); g.add(p); }
+  g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+}
+
+// ---------------- food on the table: serving, eating bite by bite, clearing ----------------
+// foods: everything edible on my table. Each dish is a group whose +Z faces me; dish.userData.eat drives the bites (see food.js).
+const foods = [], moves = [];
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _q1 = new THREE.Quaternion(), _m4 = new THREE.Matrix4(), _e1 = new THREE.Euler();
+const dayIdx = () => ride ? Math.floor(absMin() / 1440) : 0;
+function absMin() { return ride ? ride.clock0 + ride.t / 60 : clockMin(); }             // minutes since midnight of the departure day
+// move an object (re-parented, world pose kept) to a pose in `parent` along a small lifted arc
+function moveTo(obj, parent, p1, q1, dur = .9, lift = .06, done = null) {
+  parent.attach(obj);
+  for (let i = moves.length - 1; i >= 0; i--) if (moves[i].obj === obj) moves.splice(i, 1);
+  moves.push({ obj, p0: obj.position.clone(), q0: obj.quaternion.clone(), p1: p1.clone(), q1: q1.clone(), t: 0, dur, lift, done });
+}
+function movesTick(dt) {
+  for (let i = moves.length - 1; i >= 0; i--) {
+    const m = moves[i]; m.t += dt; const k = Math.min(1, m.t / m.dur), e = easeIO(k);
+    m.obj.position.lerpVectors(m.p0, m.p1, e); m.obj.position.y += Math.sin(k * Math.PI) * m.lift;
+    m.obj.quaternion.slerpQuaternions(m.q0, m.q1, e);
+    if (k >= 1) { moves.splice(i, 1); m.done && m.done(); }
+  }
+}
+// where things go on my table: the meal right in front of me, the laptop closed and pushed back toward the window
+function towardMe() { const L = interior.laptop.group, h = L.userData.home || L.position; return _v3.set(interior.eye.x - h.x, 0, interior.eye.z - h.z).normalize().clone(); }
+function faceMeQ(p) { return new THREE.Quaternion().setFromAxisAngle(YAX, Math.atan2(interior.eye.x - p.x, interior.eye.z - p.z)); }
+function mealSpot() { const L = interior.laptop.group, h = L.userData.home || L.position; return h.clone().addScaledVector(towardMe(), .1).setY(interior.table.y); }
+function snackSpot(i) { const t = interior.table; return new THREE.Vector3(t.x, t.y, t.z).addScaledVector(towardMe(), -.06 * i).add(new THREE.Vector3(.04 * (i % 2), 0, .03 * (i % 2))); }
+let lapOut = false;
+function lapAside(on) {
+  if (!interior || !interior.laptop || lapOut === on) return; lapOut = on;
+  const L = interior.laptop.group; L.userData.home = L.userData.home || L.position.clone();
+  const tgt = on ? L.userData.home.clone().addScaledVector(towardMe(), -.17) : L.userData.home;
+  setTimeout(() => { if (interior && interior.laptop.group === L) moveTo(L, interior.group, tgt, L.quaternion, 1.1, .015); }, on ? 700 : 300);
+}
+const lapWant = () => (lapOut || (walk && walk.k > .5) || (ride && ride.sleep) || (ride && planMode() && planMode() !== 'focus')) ? 0 : 1;
+const BOWL = { borsch: 1, solyanka: 1, porridge: 1 };
+function restPose(f) {
+  // the utensil lies on the plate (in the bowl for soup), handle toward my right hand
+  const d = f.obj, k = d.userData.kind;
+  const p = f.tool === 'spoon' && BOWL[k] ? _v1.set(.012, .05, .004) : f.tool === 'spoon' && d.userData.snack ? _v1.set(.0, .1, .01) : _v1.set(.055, .019, .012);
+  _e1.set(BOWL[k] || d.userData.snack ? -.42 : -.07, BOWL[k] ? .55 : .42, 0);
+  const q = d.quaternion.clone().multiply(_q1.setFromEuler(_e1));
+  return { p: interior.group.worldToLocal(d.localToWorld(p.clone())), q };
+}
+function addFood(obj, kind) {
+  const eat = obj.userData.eat, f = { obj, eat, kind, tool: eat.tool, utensil: null, knife: null };
+  if (f.tool === 'spoon' || f.tool === 'fork') {
+    f.utensil = makeUtensil(f.tool); const r = restPose(f); f.utensil.position.copy(r.p); f.utensil.quaternion.copy(r.q); interior.group.add(f.utensil);
+    if (f.tool === 'fork' && kind === 'meal') { f.knife = makeUtensil('knife'); const kp = interior.group.worldToLocal(obj.localToWorld(_v1.set(.095, .02, .0))); f.knife.position.copy(kp); f.knife.quaternion.copy(obj.quaternion).multiply(_q1.setFromEuler(_e1.set(-.05, .2, 0))); interior.group.add(f.knife); }
+  }
+  foods.push(f); return f;
+}
+function serveDish(dish, menuKind) {
+  const p = mealSpot();
+  moveTo(dish, interior.group, p, faceMeQ(p), 1.0, .05, () => {
+    sound.clink && sound.clink(); addFood(dish, 'meal');
+    sub(`${dish.userData.zh || '饭菜'}上桌了`, '按 E 开始吃饭，再按一次 E 放下餐具', 5);
+  });
+}
+function clearToTray(trayObj) {
+  // the conductor takes the dishes back: each one lifts from the table onto her tray
+  const meals = foods.filter(f => f.kind === 'meal');
+  meals.forEach((f, i) => {
+    for (const o of [f.utensil, f.knife]) if (o) { moveTo(o, f.obj, new THREE.Vector3(.04 + (o === f.knife ? .02 : 0), .03, .02), new THREE.Quaternion(), .5, .02); }
+    moveTo(f.obj, trayObj, new THREE.Vector3(-.04 + i * .05, .008 + i * .02, .01), new THREE.Quaternion(), .9, .06);
+    foods.splice(foods.indexOf(f), 1);
+  });
+  if (eating) stopEating(true);
+}
+function collectMeal() {
+  const done = foods.filter(f => f.kind === 'meal' && f.eat.left() === 0);
+  if (!interior || !done.length) { sub('桌上没有要收的餐具。', foods.length ? '还没吃完呢，先按 E 吃完。' : '', 3); return false; }
+  if (scn || walk) { sub('Проводник сейчас занят.', '乘务员正在忙，稍后再试。', 3); return false; }
+  return staffVisit('collect', { item: 'collect' });
+}
+
+// ---- eating: each bite = reach & scoop → to the mouth → bite → utensil back down → chew ----
+let eating = null, eatLook = 0, eatLookT = 0, chewK = 0;
+const MOUTH = [.0, -.085, -.17], HAND_AT_MOUTH = [.06, -.23, -.31];
+const camLocal = (x, y, z, out = new THREE.Vector3()) => interior.group.worldToLocal(out.set(x, y, z).applyQuaternion(camera.quaternion).add(camera.position));
+function canEat() { return interior && view === 'cabin' && !(scn && (scn.cam || !scn.inside)) && !look.turnTarget && !walk && !drink && !(ride && ride.sleep); }
+function eatToggle() {
+  if (eating) { eating.stop = true; sub('', '吃完这一口就放下', 2); return true; }
+  const f = foods.find(x => x.kind === 'meal' && x.eat.left() > 0) || foods.find(x => x.eat.left() > 0);
+  if (!f) return false;
+  if (!canEat()) return true;
+  if (f.obj.userData.snack === 'noodles' && !f.obj.userData.wet) { sub('Сначала залейте кипятком.', '泡面要先去开水炉加热水（Shift 起身）', 4); return true; }
+  if (f.obj.userData.readyAt && performance.now() < f.obj.userData.readyAt) { sub('Ещё пару минут…', `面还没泡好，再等 ${Math.ceil((f.obj.userData.readyAt - performance.now()) / 1000)} 秒`, 3); return true; }
+  eating = { f, t: 0, bite: null, phase: 'reach', pause: 0, stop: false, first: true };
+  if (f.kind === 'meal' && !f.started) { f.started = true; sub('Приятного аппетита!', '开动了', 2.5); }
+  return true;
+}
+function stopEating(snap) {
+  if (!eating) return; const e = eating, f = e.f;
+  if (e.morsel) { e.morsel.removeFromParent(); e.morsel = null; }
+  if (e.bite && e.bite.obj && e.home) { const o = e.bite.obj; o.position.copy(e.home.p); o.quaternion.copy(e.home.q); e.bite.after && e.bite.after(); }
+  if (e.lift && e.home) { f.obj.position.copy(e.home.p); f.obj.quaternion.copy(e.home.q); }
+  if (f.utensil && foods.includes(f)) { const r = restPose(f); if (snap) { f.utensil.position.copy(r.p); f.utensil.quaternion.copy(r.q); } else moveTo(f.utensil, interior.group, r.p, r.q, .6, .02); }
+  eating = null;
+}
+function utensilPose(u, tip, hand) { _m4.lookAt(hand, tip, YAX); u.quaternion.setFromRotationMatrix(_m4); u.position.copy(tip); }
+function finishFood(f) {
+  const d = f.obj;
+  if (f.kind === 'meal') {
+    addLeftovers(d, BOWL[d.userData.kind] ? .021 : .0105, BOWL[d.userData.kind] ? .045 : .07);
+    if (f.utensil && (BOWL[d.userData.kind])) { const r = restPose(f); moveTo(f.utensil, interior.group, r.p, r.q, .6, .02); }
+    else if (f.utensil) { // knife and fork laid parallel at "twenty past four": finished
+      const p = interior.group.worldToLocal(d.localToWorld(_v1.set(.035, .02, .035))); const q = d.quaternion.clone().multiply(_q1.setFromEuler(_e1.set(-.05, .95, 0)));
+      moveTo(f.utensil, interior.group, p, q, .7, .03);
+      if (f.knife) { const p2 = interior.group.worldToLocal(d.localToWorld(_v1.set(.055, .021, .015))); moveTo(f.knife, interior.group, p2, q, .8, .03); }
+    }
+    sub('Спасибо, было очень вкусно!', '吃完了。乘务员过一会儿会来收餐盘（也可以按 C 叫她）', 5);
+    if (ride) ride.collectAt = ride.t + 150 * XS;
+  } else {
+    sub('', `${(SNACKS.find(s => s.id === d.userData.snack) || {}).zh || '零食'}吃完了，包装纸收进了垃圾袋`, 3.5);
+    setTimeout(() => { d.removeFromParent(); if (f.utensil) f.utensil.removeFromParent(); const i = foods.indexOf(f); if (i >= 0) foods.splice(i, 1); if (!foods.some(x => x.kind === 'meal')) lapAside(false); }, 2500);
+  }
+}
+function eatTick(dt) {
+  eatLook += (eatLookT - eatLook) * Math.min(1, dt * 3.2); eatLookT = 0; chewK = Math.max(0, chewK - dt);
+  if (!eating) return;
+  if (!canEat() || !foods.includes(eating.f)) { stopEating(true); return; }
+  const e = eating, f = e.f, U = f.utensil, d = f.obj; e.t += dt;
+  if (e.phase === 'pause') { eatLookT = .7; if (e.t >= 0) { e.phase = 'reach'; e.t = 0; } return; }
+  const ease = x => easeIO(clamp(x, 0, 1));
+  // --- choose the next bite
+  if (e.phase === 'reach' && !e.bite) {
+    if (f.eat.left() === 0) { eating = null; finishFood(f); return; }
+    e.bite = f.eat.bite(); e.t = 0;
+    if (!e.bite) { eating = null; finishFood(f); return; }
+    e.hand = !!e.bite.obj || f.tool === 'hand';
+    e.drinkIt = f.tool === 'drink';
+    if (e.drinkIt) { e.lift = true; e.home = { p: d.position.clone(), q: d.quaternion.clone() }; }
+    else if (e.bite.obj) { const o = e.bite.obj; e.home = { p: o.position.clone(), q: o.quaternion.clone() }; }
+    else { e.target = interior.group.worldToLocal(e.bite.p.clone()); e.from = { p: U.position.clone(), q: U.quaternion.clone() }; }
+  }
+  const t = e.t;
+  if (e.drinkIt) {
+    // lift the glass / bottle / can to the lips, tip it, sip, put it back
+    eatLookT = t < 1 ? .5 : .15;
+    const up = t < 1.1 ? ease(t / 1.1) : t < 2.8 ? 1 : 1 - ease((t - 2.8) / 1.4), tilt = t < 1 ? 0 : t < 1.5 ? ease((t - 1) / .5) : t < 2.5 ? 1 : t < 3 ? 1 - ease((t - 2.5) / .5) : 0;
+    const tgt = interior.group.worldToLocal(_v2.set(.03, -.1 + .02 * tilt, -.24 + .04 * tilt).applyQuaternion(camera.quaternion).add(camera.position)).sub(d.parent === interior.group ? _v3.set(0, .09, 0) : _v3.set(0, 0, 0));
+    d.position.lerpVectors(e.home.p, tgt, up); d.position.y += Math.sin(up * Math.PI) * .05;
+    d.quaternion.copy(e.home.q).slerp(faceMeQ(d.position).multiply(_q1.setFromAxisAngle(XAX, .85 * tilt)), Math.min(1, up * 1.5));
+    if (!e.sipped && t > 1.4) { e.sipped = true; sound.sip && sound.sip(); }
+    if (t >= 4.2) { d.position.copy(e.home.p); d.quaternion.copy(e.home.q); sound.clink && sound.clink(); e.lift = false; nextBite(e, 2 + Math.random() * 3); }
+    return;
+  }
+  if (e.hand) {
+    // a piece of bread / a pirozhok / a chocolate square goes to the mouth; one bite, and what's left goes back
+    const o = e.bite.obj || null;
+    eatLookT = t < .9 ? 1 : t < 2.6 ? .35 : .8;
+    if (o) {
+      const out = t < 1.2 ? ease(t / 1.2) : t < 2.3 ? 1 : 1 - ease((t - 2.3) / 1.1);
+      const tgt = o.parent.worldToLocal(_v2.set(.01, -.075, -.15).applyQuaternion(camera.quaternion).add(camera.position));
+      o.position.lerpVectors(e.home.p, tgt, out); o.position.y += Math.sin(out * Math.PI) * .04;
+      o.quaternion.copy(e.home.q);
+      if (!e.bitten && t > 1.5) { e.bitten = true; e.bite.after && e.bite.after(); (d.userData.snack === 'chips' || d.userData.snack === 'sushki' || d.userData.snack === 'wafers' ? sound.crunch : sound.chew).call(sound); chewK = 2.5; }
+    } else if (!e.bitten && t > 1.5) { e.bitten = true; sound.chew && sound.chew(); chewK = 2.5; }
+    if (t >= 3.4) { if (o) { o.position.copy(e.home.p); o.quaternion.copy(e.home.q); } nextBite(e, 2.5 + Math.random() * 3.5); }
+    return;
+  }
+  // utensil bite
+  const mouth = camLocal(...MOUTH, _v2), handM = camLocal(...HAND_AT_MOUTH, new THREE.Vector3());
+  const tgt = e.target, toMe = towardMe();
+  const handNear = tgt.clone().addScaledVector(toMe, .14).add(_v1.set(0, .09, 0));
+  if (t < .85) {                                            // reach into the food (from where it lay)
+    eatLookT = 1; const k = ease(t / .85);
+    const hover = tgt.clone().add(_v1.set(0, .03, 0)).addScaledVector(toMe, .015);
+    U.position.lerpVectors(e.from.p, hover, k); U.position.y += Math.sin(k * Math.PI) * .03;
+    utensilPose(_dummy, hover, handNear); U.quaternion.copy(e.from.q).slerp(_dummy.quaternion, k);
+  } else if (t < 1.3) {                                     // scoop / spear
+    eatLookT = 1; const k = ease((t - .85) / .45);
+    const tip = tgt.clone().add(_v1.set(0, .03 - .03 * Math.sin(k * Math.PI) - .004 * k, 0)).addScaledVector(toMe, .015 + .025 * k);
+    utensilPose(U, tip, handNear);
+    if (!e.morsel && k > .45) { e.morsel = makeMorsel(e.bite.kind, e.bite.col); e.morsel.position.copy(U.userData.tip).add(_v1.set(0, f.tool === 'spoon' ? .002 : .006, f.tool === 'fork' ? -.012 : 0)); U.add(e.morsel); f.tool === 'spoon' ? sound.scrape() : sound.clink && sound.clink(); }
+  } else if (t < 2.2) {                                     // up to the mouth
+    eatLookT = .45; const k = ease((t - 1.3) / .9);
+    const start = tgt.clone().add(_v1.set(0, .03, 0)).addScaledVector(toMe, .04);
+    const tip = start.clone().lerp(mouth, k); tip.y += Math.sin(k * Math.PI) * .03;
+    utensilPose(U, tip, handNear.clone().lerp(handM, k));
+  } else if (t < 2.55) {                                    // the bite
+    eatLookT = .4; utensilPose(U, mouth, handM);
+    if (e.morsel && t > 2.35) { e.morsel.removeFromParent(); e.morsel = null; sound.chew && sound.chew(); chewK = 3; }
+  } else if (t < 3.4) {                                     // utensil back to the plate
+    eatLookT = .8; const k = ease((t - 2.55) / .85), r = restPose(f);
+    if (!e.back) e.back = { p: U.position.clone(), q: U.quaternion.clone() };
+    U.position.lerpVectors(e.back.p, r.p, k); U.position.y += Math.sin(k * Math.PI) * .04; U.quaternion.copy(e.back.q).slerp(r.q, k);
+  } else { const r = restPose(f); U.position.copy(r.p); U.quaternion.copy(r.q); if (Math.random() < .5) sound.clink && sound.clink(); nextBite(e, 2.2 + Math.random() * 3.2); }
+}
+const _dummy = new THREE.Object3D();
+function nextBite(e, pause) {
+  // chew, then the next bite (or put the utensil down for good when asked / when the plate is empty)
+  e.bite = null; e.morsel = null; e.back = null; e.bitten = false; e.sipped = false; e.hand = false; e.drinkIt = false; e.phase = 'pause'; e.t = -pause;
+  const f = e.f;
+  if (e.stop || f.eat.left() === 0) { const stopNow = e.stop; eating = null; if (f.eat.left() === 0) finishFood(f); else if (stopNow) sub('', '放下了餐具，按 E 继续吃', 2.5); return; }
+}
+
+
+// ---------------- leaving the seat (Shift): walk the corridor, the vestibule doors, the vending machine, the boiler ----------------
+let walk = null, doorsOpenK = 0;
+const keys = {};
+addEventListener('keydown', e => { if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; keys[e.code] = true; if ((walk || plat) && /^(Arrow|Key[WASD])/.test(e.code)) { walk.goal = null; e.preventDefault(); } });
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+const EYE_H = 1.62, WALK_V = 1.25;
+function walkGeo() {
+  const I = interior, c = I.corridor, cz = c.z, v = I.vest;
+  const hw = I.cls === 'seat' ? .14 : I.cls === 'plac' ? .07 : .19;
+  const xEnd = I.titanPos ? I.titanPos.x - .52 : I.X1 - .4;
+  const stand = I.cls === 'seat' ? new THREE.Vector3(I.eye.x + .15, 0, cz) : new THREE.Vector3(clamp(I.doorStand.x, I.X0 + .3, xEnd), 0, cz);
+  return {
+    cz, stand, X0: I.X0,
+    rects: [
+      { x0: I.X0 + .25, x1: xEnd, z0: cz - hw, z1: cz + hw },                         // the corridor / aisle
+      { x0: I.X0 - .45, x1: I.X0 + .45, z0: cz - .1, z1: cz + .1 },                   // through the end door
+      { x0: v.xa + .95, x1: v.xb - .25, z0: -HW + .28, z1: HW - .28 },               // vestibule
+      { x0: v.xa + .3, x1: v.xa + .95, z0: -HW + 1.12, z1: HW - .28 },               // by the gangway door (vending machine in the corner)
+    ],
+    spots: {
+      door: { x: v.xb - .78, z: -HW + .5, yaw: 0, zh: '车门口', hint: '车门窗外' },
+      vend: { x: v.vmFront.x + .45, z: v.vmFront.z, yaw: Math.PI / 2, zh: '售货机', hint: 'E 使用售货机' },
+      ...(I.titanPos ? { titan: { x: I.titanPos.x - .58, z: cz, yaw: -Math.PI / 2, zh: '开水炉', hint: 'E 接开水' } } : {}),
+      seat: { x: stand.x, z: stand.z, yaw: Math.atan2(-(I.eye.x - stand.x), -(I.eye.z - stand.z)), zh: '回座位', hint: 'E / Shift 坐下' },
+    }
+  };
+}
+const inRect = (r, x, z) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
+function walkable(x, z) { return walk.geo.rects.some(r => inRect(r, x, z)); }
+function toggleWalk() {
+  if (walk) { if (walk.dir < 0) return; const s = walk.geo.stand; if (Math.hypot(walk.pos.x - s.x, walk.pos.z - s.z) < .45) sitDown(); else walkGoTo('seat'); return; }
+  if (!interior || view !== 'cabin' || (scn) || (ride && ride.sleep) || stage === 'boarding') { if (ride && ride.sleep) sub('', '睡觉中，先按 Z 起床', 2.5); return; }
+  if (eating) stopEating(true);
+  if (drink) { interior.tea.position.copy(drink.home); interior.tea.quaternion.copy(drink.q0); drink = null; }
+  const geo = walkGeo(), s = geo.stand;
+  const startYaw = -Math.PI / 2 + interior.baseYaw + look.yaw;
+  walk = { k: 0, dir: 1, geo, pos: s.clone(), yaw: Math.atan2(-(geo.X0 - s.x), 0) * 0 + (s.x > (interior.X0 + interior.X1) / 2 ? Math.PI / 2 : -Math.PI / 2), pitch: -.05, startYaw, vel: new THREE.Vector2(), bob: 0, stepAcc: 0, goal: null, held: { L: null, R: null }, near: null };
+  walk.mid = new THREE.Vector3(s.x, 0, (interior.eye.z + s.z) / 2);
+  // taking an almost-empty tea glass along, to refill it at the boiler
+  const tg = interior.tea;
+  if (tg && tg.userData.level < .5 && interior.titanPos) { tg.userData.home = { p: tg.position.clone(), q: tg.quaternion.clone() }; walk.held.L = { obj: tg, k: 0, from: null }; }
+  $('#walkUI').classList.add('on'); walkButtons();
+  sound.step(.6);
+}
+function sitDown() {
+  if (!walk || walk.dir < 0) return;
+  walk.dir = -1; walk.goal = null; walk.startYaw = -Math.PI / 2 + interior.baseYaw; look.yaw = 0; look.pitch = -.08; walk.pos.copy(walk.geo.stand); sound.step(.6);
+  $('#walkUI').classList.remove('on'); $('#walkHint').classList.remove('on');
+}
+function finishSit() {
+  const h = walk.held;
+  if (h.L) { const tg = h.L.obj, home = tg.userData.home; moveTo(tg, interior.group, home.p, home.q, .6, .03, () => sound.clink && sound.clink()); }
+  if (h.R) { const o = h.R.obj, n = foods.filter(f => f.kind === 'snack').length, p = snackSpot(n); moveTo(o, interior.group, p, faceMeQ(p), .6, .03, () => { addFood(o, 'snack'); sub('', `${(SNACKS.find(s => s.id === o.userData.snack) || {}).zh}放在桌上了，按 E 吃`, 3); }); }
+  look.yaw = 0; look.pitch = -.08;
+  if (interior.door) interior.doorOpenK = 0;
+  walk = null; sound.setNoise(CAR(interior.cls).noise);
+}
+function walkGoTo(id) {
+  if (!walk || walk.dir < 0) return;
+  const sp = walk.geo.spots[id]; if (!sp) return;
+  const cz = walk.geo.cz, X0 = walk.geo.X0, inV = x => x < X0 - .05, here = walk.pos, pts = [];
+  if (!inV(here.x) && Math.abs(here.z - cz) > .05) pts.push([here.x, cz]);
+  if (inV(here.x) !== inV(sp.x)) { if (inV(here.x)) pts.push([X0 - .45, cz], [X0 + .45, cz]); else pts.push([X0 + .45, cz], [X0 - .45, cz]); }
+  if (!inV(sp.x)) pts.push([sp.x, cz]);
+  pts.push([sp.x, sp.z]);
+  walk.goal = { id, pts, yaw: sp.yaw };
+}
+function walkButtons() {
+  const sp = walk.geo.spots;
+  $('#walkBtns').innerHTML = Object.entries(sp).map(([k, v]) => `<button data-w="${k}">${v.zh}</button>`).join('');
+  $('#walkBtns').querySelectorAll('button').forEach(b => b.onclick = () => { sound.init(); walkGoTo(b.dataset.w); });
+}
+function nearSpot() {
+  let best = null, bd = .75;
+  for (const [id, s] of Object.entries(walk.geo.spots)) { const d = Math.hypot(walk.pos.x - s.x, walk.pos.z - s.z); if (d < bd) { bd = d; best = id; } }
+  return best;
+}
+function walkUse() {
+  if (!walk || walk.k < 1 || walk.busy) return;
+  const n = nearSpot();
+  if (n === 'vend') openVending();
+  else if (n === 'titan') useTitan();
+  else if (n === 'seat') sitDown();
+  else if (n === 'door' && canStepOut()) stepOut();
+  else if (n === 'door') sub(doorsOpenK > .3 ? 'Стоянка поезда.' : 'Выход на остановках.', doorsOpenK > .3 ? '车门开着，这是停站时间——别走远，马上要开车了' : '车门锁着，停站时乘务员才会开门', 3.5);
+}
+// ---- vending machine ----
+function openVending() {
+  const vm = interior.vest.vending, dlg = $('#dlgMenu');
+  vm.drawScreen('ВЫБЕРИТЕ', 'ТОВАР'); sound.tap();
+  $('#mT').textContent = '自动售货机'; $('#mRu').textContent = 'Снеки · Напитки'; $('#mPts').textContent = `★ ${Math.floor(S.pts)}`;
+  $('#mNote').textContent = '用积分购买，拿到手里后回座位会放在桌上。' + (walk.held.R ? '（手里已经拿着东西，先放回座位）' : '');
+  $('#mGrid').innerHTML = SNACKS.map((it, i) => { const poor = it.price > S.pts || !!walk.held.R; return `<button class="dish" data-i="${i}" ${poor ? 'disabled' : ''}><span class="p">${it.price} ★</span><span class="e">${it.e}</span><div class="zh">${it.zh}</div><div class="ru">${it.ru}</div><div class="d">${it.d}</div></button>`; }).join('');
+  $('#mNo').textContent = '不买了';
+  const done = () => { dlg.onclose = null; dlg.oncancel = null; if (dlg.open) dlg.close(); $('#mNo').textContent = '不用了，谢谢'; };
+  $('#mGrid').querySelectorAll('.dish').forEach(b => b.onclick = () => { const it = SNACKS[+b.dataset.i]; if (it.price > S.pts) return; done(); vendBuy(it); });
+  $('#mNo').onclick = done; dlg.oncancel = e => { e.preventDefault(); done(); };
+  dlg.showModal();
+}
+function vendBuy(it) {
+  const vm = interior.vest.vending, slot = vm.slots.find(s => s.id === it.id) || vm.slots[0];
+  spend(it.price, `${it.zh} −${it.price}★`); vm.drawScreen('ОПЛАЧЕНО', `${it.price} ★`); sound.beep(true);
+  walk.busy = true;
+  setTimeout(() => {   // the coil turns, the item tips off the shelf and drops into the tray
+    if (!walk) return; sound.vend();
+    const drop = slot.obj.clone(); slot.obj.visible = false; slot.obj.parent.add(drop);
+    const p0 = drop.position.clone(), p1 = new THREE.Vector3(vm.bin.x, vm.bin.y - .08, slot.z);
+    const t0 = performance.now() + 900; let t = 0; const fall = () => { t = Math.max(0, (performance.now() - t0) / 1000); const k = Math.min(1, t / .5); if (k < .45) drop.position.x = p0.x + .08 * (k / .45); else { drop.position.y = p0.y - (p0.y - p1.y) * ((k - .45) / .55) ** 2; drop.rotation.z += .12; } if (k < 1) requestAnimationFrame(fall); else setTimeout(() => { drop.removeFromParent(); slot.obj.visible = true; }, 600); }; setTimeout(fall, 900);
+    setTimeout(() => {
+      if (!walk) return; vm.drawScreen('СПАСИБО!', 'ЗАБЕРИТЕ ТОВАР');
+      const o = makeSnack(it.id); o.position.copy(interior.group.worldToLocal(vm.group.localToWorld(vm.bin.clone()))); interior.group.add(o);
+      walk.held.R = { obj: o, k: 0, from: o.position.clone() }; walk.busy = false; sound.wrapper();
+      sub('', `拿到了${it.zh}` + (it.needsWater ? '——去开水炉接热水' : '，回座位就能吃'), 3.5);
+      setTimeout(() => vm.drawScreen('ВЫБЕРИТЕ', 'ТОВАР'), 4000);
+    }, 2300);
+  }, 500);
+}
+// ---- the boiler: refill the tea glass, pour water into instant noodles ----
+const steam = [];
+function steamPuff(at) {
+  if (!steam.length) { const c = T.canvas(64, 64), x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 2, 32, 32, 30); g.addColorStop(0, 'rgba(255,255,255,.5)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); const tex = new THREE.CanvasTexture(c); for (let i = 0; i < 8; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0 })); s.userData.t = 9; interiorRoot.add(s); steam.push(s); } }
+  const s = steam.find(s => s.userData.t > 1.6) || steam[0]; s.userData.t = 0; s.userData.p = at.clone(); s.position.copy(at);
+}
+function steamTick(dt) { for (const s of steam) { const t = s.userData.t += dt; if (t > 1.6) { s.material.opacity = 0; continue; } s.position.copy(s.userData.p).add(_v1.set(Math.sin(t * 3) * .01, t * .12, 0)); s.scale.setScalar(.04 + t * .07); s.material.opacity = .35 * (1 - t / 1.6); } }
+function useTitan() {
+  const h = walk.held, tap = interior.group.localToWorld(interior.titanPos.clone().add(_v1.set(-.26, 1.27, 0)));
+  if (h.R && h.R.obj.userData.snack === 'noodles' && !h.R.obj.userData.wet) {
+    walk.busy = true; sound.pour(3); sub('', '往泡面里加开水……', 3);
+    let n = 0; const iv = setInterval(() => { steamPuff(tap); if (++n > 10) { clearInterval(iv); } }, 280);
+    setTimeout(() => { if (!walk) return; h.R.obj.userData.addWater(); h.R.obj.userData.readyAt = performance.now() + 180000 / XS; walk.busy = false; sub('', '盖上盖子，泡 3 分钟就能吃了', 4); }, 3000);
+    return;
+  }
+  if (!h.L) { sub('', interior.tea && interior.tea.userData.level >= .5 ? '杯子里还有茶。喝到一半以下再起身，会顺手带上杯子来续水' : '杯子留在座位上了', 4); return; }
+  const tg = h.L.obj; if (tg.userData.level > .95) { sub('', '杯子已经满了', 2); return; }
+  walk.busy = true; sound.pour(3.2); sub('Кипяток', '接开水续茶……', 3);
+  const L0 = tg.userData.level, t0 = performance.now(); let t = 0;
+  const fill = () => { t = (performance.now() - t0) / 1000; tg.userData.setLevel(L0 + (1 - L0) * Math.min(1, t / 3)); if (Math.random() < .2) steamPuff(tap); if (t < 3 && walk) requestAnimationFrame(fill); else if (walk) { walk.busy = false; sub('', '续好了一杯热茶', 2.5); } };
+  fill();
+}
+// ---- per frame ----
+const _fw = new THREE.Vector3();
+function walkTick(dt) {
+  steamTick(dt);
+  // the door from the corridor to the vestibule swings open for anyone close to it
+  if (interior && interior.vest) {
+    const v = interior.vest, X0 = interior.X0;
+    let want = 0;
+    if (walk && walk.k > .5 && Math.abs(walk.pos.x - X0) < 1.0 && Math.abs(walk.pos.z - v.cz) < .7) want = 1;
+    for (const w of walkers) if (Math.abs(w.p.root.position.x - X0) < 1.1) want = 1;
+    const d = v.door; d.userData.k = d.userData.k ?? 0; const was = d.userData.k > .5;
+    d.userData.k += clamp(want - d.userData.k, -dt * 1.4, dt * 2); d.rotation.y = -1.45 * easeIO(clamp(d.userData.k, 0, 1));
+    if (was !== d.userData.k > .5) sound.doorSwing && sound.doorSwing(!was);
+    // the exterior door on the platform side opens with the train's doors at a stop
+    for (const sd of v.sides) { const k = sd.side < 0 ? doorsOpenK : 0; sd.hinge.rotation.y = -sd.side * 1.35 * easeIO(k); }
+  }
+  if (!walk) return;
+  const W = walk;
+  W.k = clamp(W.k + W.dir * dt / 1.5, 0, 1);
+  if (W.dir < 0 && W.k <= 0) { finishSit(); return; }
+  if (interior.door) interior.doorOpenK = Math.max(interior.doorOpenK || 0, Math.min(1, W.k * 2));
+  // held items float at the hands, in front of the chest
+  for (const side of ['L', 'R']) {
+    const h = W.held[side]; if (!h) continue;
+    h.k = Math.min(1, h.k + dt * 1.6);
+    const tgt = camLocal(side === 'L' ? -.15 : .15, -.2 + Math.sin(W.bob * 2) * .004, -.36, _v2);
+    if (h.k < 1) { const from = h.from || h.obj.position.clone(); h.from = from; h.obj.position.lerpVectors(from, tgt, easeIO(h.k)); } else h.obj.position.copy(tgt);
+    h.obj.quaternion.copy(new THREE.Quaternion().setFromAxisAngle(YAX, Math.atan2(camera.position.x - h.obj.getWorldPosition(_fw).x, camera.position.z - _fw.z)));
+    if (h.obj.parent !== interior.group) interior.group.attach(h.obj);
+  }
+  if (W.k < 1 || W.dir < 0) return;
+  // movement: keys or auto-walk along the route
+  let fx = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0), sx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+  const fwd = _fw.set(-Math.sin(W.yaw), 0, -Math.cos(W.yaw)), right = _v3.set(Math.cos(W.yaw), 0, -Math.sin(W.yaw));
+  let vx = (fwd.x * fx + right.x * sx) * WALK_V, vz = (fwd.z * fx + right.z * sx) * WALK_V;
+  if (W.goal && !W.busy) {
+    const [gx, gz] = W.goal.pts[0], dx = gx - W.pos.x, dz = gz - W.pos.z, dd = Math.hypot(dx, dz);
+    if (dd < .06) { W.goal.pts.shift(); if (!W.goal.pts.length) { W.turnTo = W.goal.yaw; const id = W.goal.id; W.goal = null; if (id === 'seat') setTimeout(sitDown, 350); } }
+    else { const sp = Math.min(WALK_V * .85, dd * 3); vx = dx / dd * sp; vz = dz / dd * sp; let dh = Math.atan2(-dx, -dz) - W.yaw; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); W.yaw += dh * Math.min(1, dt * 5); }
+  }
+  if (W.turnTo !== undefined) { let dh = W.turnTo - W.yaw; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); W.yaw += dh * Math.min(1, dt * 4); if (Math.abs(dh) < .01) W.turnTo = undefined; }
+  if (W.busy) { vx = 0; vz = 0; }
+  W.vel.x += (vx - W.vel.x) * Math.min(1, dt * 8); W.vel.y += (vz - W.vel.y) * Math.min(1, dt * 8);
+  const nx = W.pos.x + W.vel.x * dt, nz = W.pos.z + W.vel.y * dt;
+  if (walkable(nx, nz)) { W.pos.x = nx; W.pos.z = nz; } else if (walkable(nx, W.pos.z)) { W.pos.x = nx; W.vel.y = 0; } else if (walkable(W.pos.x, nz)) { W.pos.z = nz; W.vel.x = 0; } else { W.vel.set(0, 0); }
+  const spd = W.vel.length();
+  W.bob += spd * dt * 5.2; W.stepAcc += spd * dt;
+  if (W.stepAcc > .68) { W.stepAcc = 0; sound.step(.8 + Math.random() * .3); }
+  // noisier in the vestibule; hints
+  const inV = W.pos.x < interior.X0 - .1;
+  if (inV !== W.inV) { W.inV = inV; sound.setNoise(Math.min(1.6, CAR(interior.cls).noise * (inV ? 1.8 : 1) + (inV ? .2 : 0))); }
+  const n = nearSpot();
+  if (n !== W.near) W.near = n;
+  { const hint = n ? (n === 'door' && canStepOut() ? 'E 下到站台' : walk.geo.spots[n].hint) : ''; if (hint !== W.hintS) { W.hintS = hint; $('#walkHint').textContent = hint; $('#walkHint').classList.toggle('on', !!hint); } }
+}
+// camera while standing / walking (returns true when it handled the camera)
+function walkCamera(dt, vib) {
+  const W = walk, I = interior, e = I.eye;
+  if (W.k < 1 || W.dir < 0) {
+    // stand up: from the seat over the berth edge into the aisle (and the reverse when sitting down)
+    const k = easeIO(W.k), p0 = _v1.set(e.x, e.y, e.z), p1 = _v2.set(W.mid.x, 1.45, W.mid.z), p2 = _v3.set(W.dir < 0 ? W.pos.x : W.geo.stand.x, EYE_H, W.dir < 0 ? W.pos.z : W.geo.stand.z);
+    const a = p0.clone().lerp(p1, k), b = p1.clone().lerp(p2, k); a.lerp(b, k);
+    camera.position.set(a.x, FLOOR + a.y, a.z);
+    if (W.dir < 0 && W.k <= .02) W.pos.copy(W.geo.stand);
+    let dh = W.yaw - W.startYaw; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+    camera.rotation.set(lerp(look.pitch, W.pitch, k) - .25 * Math.sin(k * Math.PI), W.startYaw + dh * k, 0);
+    if (W.dir < 0 && W.k < .02) W.pos.copy(W.geo.stand);
+  } else {
+    const bobY = Math.sin(W.bob * 2) * .022 * Math.min(1, W.vel.length() / WALK_V), bobX = Math.cos(W.bob) * .012 * Math.min(1, W.vel.length() / WALK_V);
+    camera.position.set(W.pos.x + Math.cos(W.yaw) * bobX, FLOOR + EYE_H + bobY + Math.sin(NOW * 7.3) * .002 * vib, W.pos.z - Math.sin(W.yaw) * bobX);
+    camera.rotation.set(W.pitch, W.yaw, Math.sin(NOW * 1.1) * .003 * vib + Math.sin(W.bob) * .004);
+  }
+  camera.fov += (look.fov - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix();
+}
+
+// ---------------- journey planner (P) ----------------
+const routeKey = r => `${r.a.id}>${r.b.id}`;
+const todayStr = () => new Date().toDateString();
+function planCtx() {
+  const r = ride ? ride.route : currentRoute();
+  const dep = ride ? ride.clock0 : Math.ceil(clockMin()), dur = r.sec / 60;
+  const stations = r.pts.map(p => ({ zh: p.st.zh, name: p.st.name, t: dep + p.t / 60, stop: p.stop, dwell: p.dwell / 60, major: p.st.major }));
+  return { key: routeKey(r), title: `${r.a.zh} → ${r.b.zh}`, dep, dur, stations, now: ride ? absMin() : null, focus: S.focus, brk: S.brk, line: r.line.color };
+}
+function planBlocks() {
+  if (!S.plan) return null;
+  const r = ride ? ride.route : currentRoute(); if (!r || r.err || S.plan.key !== routeKey(r)) return null;
+  if (ride ? S.plan.date !== ride.date : S.plan.date !== todayStr()) return null;
+  return S.plan.blocks;
+}
+const planner = new Planner({
+  ctx: planCtx,
+  load: () => planBlocks(),
+  save: blocks => { const r = ride ? ride.route : currentRoute(); S.plan = { key: routeKey(r), date: ride ? ride.date : todayStr(), blocks }; save(); updatePlanBtn(); },
+  onClose: () => { if (ride) ride.planCur = undefined; },
+});
+function openPlanner() {
+  const r = ride ? ride.route : currentRoute(); if (!r || r.err) return;
+  if (document.querySelector('dialog[open]')) return;
+  sound.init(); planner.open();
+}
+function planMode() { const B = planBlocks(); if (!B || !B.length || !ride) return null; const b = blockAt(B, absMin()); return b ? b.type : 'free'; }
+function updatePlanBtn() { const B = planBlocks(); $('#planBtn').textContent = B && B.length ? `🗓 旅途日程（${B.length} 项）· 编辑` : '🗓 规划这段旅途的日程'; }
+function planTick() {
+  const B = planBlocks(); if (!B || !B.length) return;
+  const m = absMin(), cur = blockAt(B, m), id = cur ? cur.id : null;
+  if (id !== ride.planCur) {
+    const first = ride.planCur === undefined, prev = B.find(b => b.id === ride.planCur);
+    ride.planCur = id;
+    if (prev && prev.done == null && m >= prev.e && (prev.type === 'focus' || prev.type === 'read' || prev.tasks.length)) askDone(prev);
+    if (cur) {
+      const p = PT[cur.type]; sound.chime();
+      sub(first ? 'Расписание на сегодня' : p.ru, `日程 · ${p.ico} ${p.zh}${cur.title ? '「' + cur.title + '」' : ''} · 到 ${fmtHM(cur.e)}` + (cur.tasks.length ? ` · 要做：${cur.tasks.filter(t => !t.done).map(t => t.t).slice(0, 2).join('、')}` : ''), 7);
+      if (cur.type === 'view') blindT = 0;
+      if (cur.type === 'nap' && !ride.sleep && !walk && !plat && !scn) { ride.napUntil = cur.e; setSleep(true, 'nap'); }
+      if (cur.type === 'focus' && eating) sub('', '专注时间到了——吃完这口再开始也行', 4);
+    } else if (!first) sub('', '日程：现在是自由时间', 3);
+  }
+  if (ride.nap && (!cur || cur.type !== 'nap')) setSleep(false, 'napEnd');
+}
+function askDone(b) {
+  const p = PT[b.type], el = $('#planToast');
+  $('#ptT').innerHTML = `${p.ico} <b>${b.title || p.zh}</b>（${fmtHM(b.s)}–${fmtHM(b.e)}）结束了——完成了吗？` + (b.tasks.length ? `<div class="tk">${b.tasks.map((t, i) => `<label><input type="checkbox" data-i="${i}" ${t.done ? 'checked' : ''}> ${t.t.replace(/</g, '&lt;')}</label>`).join('')}</div>` : '');
+  el.querySelectorAll('.tk input').forEach(x => x.onchange = () => { b.tasks[+x.dataset.i].done = x.checked; save(); });
+  const fin = ok => { b.done = ok; save(); el.classList.remove('on'); clearTimeout(el._t); if (ok) { const n = 2 * PTS_X; award(n, `按计划完成 +${n}★`); } };
+  $('#ptY').onclick = () => fin(true); $('#ptN').onclick = () => fin(false);
+  el.classList.add('on'); sound.chime(); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), 90000);
+}
+// an open book on the table during reading time
+let readProp = null;
+function readTick() {
+  if (!interior) return;
+  const want = !!ride && planMode() === 'read' && !walk && !foods.some(f => f.kind === 'meal') && !ride.sleep;
+  if (want && !readProp) {
+    const g = new THREE.Group(), paper = new THREE.MeshStandardMaterial({ color: '#f3ecd9', roughness: .9 }), cover = new THREE.MeshStandardMaterial({ color: '#6e2a2a', roughness: .6 });
+    for (const sd of [-1, 1]) { const pg = new THREE.Mesh(new THREE.BoxGeometry(.105, .012, .16), paper); pg.position.set(sd * .055, .009, 0); pg.rotation.z = -sd * .06; g.add(pg); const cv = new THREE.Mesh(new THREE.BoxGeometry(.112, .003, .166), cover); cv.position.set(sd * .057, .002, 0); cv.rotation.z = -sd * .06; g.add(cv); }
+    const lines = T.canvas(128, 192), x = lines.getContext('2d'); x.fillStyle = '#f3ecd9'; x.fillRect(0, 0, 128, 192); x.fillStyle = '#8a8478'; for (let y = 14; y < 182; y += 8) x.fillRect(10, y, 100 + (y * 7 % 9), 2);
+    const tx = new THREE.CanvasTexture(lines); tx.colorSpace = THREE.SRGBColorSpace;
+    for (const sd of [-1, 1]) { const pl = new THREE.Mesh(new THREE.PlaneGeometry(.098, .15), new THREE.MeshStandardMaterial({ map: tx, roughness: .9 })); pl.rotation.x = -Math.PI / 2; pl.rotation.y = 0; pl.position.set(sd * .055, .0155 + .003, 0); pl.rotation.order = 'YXZ'; g.add(pl); }
+    g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    const p = mealSpot(); g.position.copy(p); g.quaternion.copy(faceMeQ(p)); interior.group.add(g); readProp = g; sound.blind && sound.blind();
+  } else if (!want && readProp) { readProp.removeFromParent(); readProp = null; }
+}
+function planReview() {
+  const B = planBlocks(); if (!B || !B.length) return '';
+  const end = absMin(), past = B.filter(b => b.s < end);
+  if (!past.length) return '';
+  const mins = t => past.filter(b => b.type === t).reduce((s, b) => s + Math.min(b.e, end) - b.s, 0);
+  const tasks = past.flatMap(b => b.tasks), tdone = tasks.filter(t => t.done).length, ok = past.filter(b => b.done === true).length, asked = past.filter(b => b.done != null).length;
+  return `<div class="rev"><h4>🗓 今天的旅途日程回顾</h4>
+    <div class="revs"><span>💻 专注 <b>${Math.round(mins('focus') / 6) / 10} 小时</b></span><span>📖 阅读 <b>${Math.round(mins('read'))} 分</b></span><span>🌲 看风景 <b>${Math.round(mins('view'))} 分</b></span><span>😴 午睡 <b>${Math.round(mins('nap'))} 分</b></span></div>
+    <div>按计划完成 <b>${ok}/${asked || past.length}</b> 段${tasks.length ? ` · 任务 <b>${tdone}/${tasks.length}</b>` : ''}</div>
+    <div class="revl">${past.map(b => `<div>${fmtHM(b.s)} ${PT[b.type].ico} ${(b.title || PT[b.type].zh).replace(/</g, '&lt;')} ${b.done === true ? '✅' : b.done === false ? '⏸' : ''}${b.tasks.length ? ` <i>${b.tasks.filter(t => t.done).length}/${b.tasks.length}</i>` : ''}</div>`).join('')}</div></div>`;
+}
+
+// ---------------- where I am: you can only leave from the station you're at (change lines within the same city) ----------------
+const cityOf = st => st.name.replace(/ \(.+\)/, '').replace(/-Пасс\.?$/, '').replace(/-Главный$/, '').trim();
+function hereStation() { if (!S.at || !ST[S.at]) S.at = ST[S.from] ? S.from : LINES[0].stations[0].id; return ST[S.at]; }
+function lastStopId() {
+  // getting off early: you stand on the platform of the last station the train stopped at (or the departure station)
+  const r = ride.route, st = routeAt(r, ride.t); let i = st.atStation ? r.pts.indexOf(st.atStation) : st.i;
+  for (; i > 0; i--) if (r.pts[i].stop && r.pts[i].t <= ride.t) break;
+  return r.pts[Math.max(0, i)].st.id;
+}
+
+// ---------------- sleeping: 23:00 lights out, the passenger lies down; 07:00 wake-up ----------------
+const inNight = cm => cm >= 23 * 60 || cm < 7 * 60;
+function setSleep(on, why) {
+  if (!ride || ride.sleep === on) return;
+  ride.sleep = on; $('#sleep').classList.toggle('on', on);
+  if (on) {
+    if (drink) { interior.tea.position.copy(drink.home); interior.tea.quaternion.copy(drink.q0); drink = null; }
+    if (eating) stopEating(true);
+    blindT = 1; ride.dim = true; look.yaw = 0; look.pitch = -.05; ride.nap = why === 'nap';
+    if (why === 'nap') sub('Тихий час.', '日程：午睡时间，拉下窗帘躺一会儿', 5);
+    else if (why !== 'key') sub('Спокойной ночи. Подъём в семь утра.', '晚安。早上 7 点叫你起床，番茄钟先暂停。', 6);
+  } else {
+    blindT = 0; ride.dim = false; sound.chime(); const wasNap = ride.nap; ride.nap = false;
+    if (wasNap && why !== 'key') { sub('Подъём!', '午睡结束，精神了吗？', 5); return; }
+    const s = why === 'morning' ? 'Доброе утро! Через полчаса — завтрак.' : 'Не спится? Свет включён.';
+    sub(s, why === 'morning' ? '早上好！半小时后送早餐，番茄钟继续。' : '睡不着？那就起来坐会儿（Z 再躺下）。', 6); if (S.tts && why === 'morning') say(s);
+  }
+}
+function toggleSleep() {
+  if (!ride || stage !== 'riding' || (scn && (scn.cam || !scn.inside))) return;
+  if (walk) { sub('', '先回座位（Shift）再睡', 2.5); return; }
+  if (ride.sleep) { ride.awake = true; setSleep(false, 'key'); } else { ride.awake = false; setSleep(true, 'key'); }
+}
+let snoreT = 6;
+function sleepTick(dt, cm) {
+  const night = inNight(cm);
+  if (!night) { ride.awake = false; if (ride.sleep && !ride.nap) setSleep(false, 'morning'); }
+  else if (!ride.sleep && !ride.awake && !scn && !walk && !plat && (ride.fired.has('night') || cm >= 23 * 60 + 20 || cm < 7 * 60)) setSleep(true, 'night');
+  ride.sleepK = clamp(ride.sleepK + (ride.sleep ? dt / 4 : -dt / 2.5), 0, 1);
+  // neighbours snoring in plackart / kupe
+  if (ride.sleep && interior.cls !== 'sv' && interior.cls !== 'seat' && (snoreT -= dt) < 0) { snoreT = 7 + Math.random() * 12; sound.snore && sound.snore(interior.cls === 'plac' ? .6 : .35); }
+  if (ride.sleep) {
+    const left = ride.nap ? Math.max(0, ride.napUntil - absMin()) : ((7 * 60 - cm) + 1440) % 1440, st = routeAt(ride.route, ride.t);
+    $('#slLeft').textContent = `${Math.floor(left / 60)} 小时 ${Math.floor(left % 60)} 分钟`;
+    $('#slNext').textContent = st.next ? `下一站 ${st.next.st.zh} · ${Math.max(0, Math.round(st.next.km - st.km))} км` : '';
+  }
+}
+
+// ---------------- dining car: grid menu, ordering, dishes ----------------
+function spend(n, why) { S.pts = Math.round((S.pts - n) * 10) / 10; save(); updateUI(); if (why) sub(`−${n} ★`, why, 3); }
+function openMenu(kind, free) {
+  const m = MENU[kind], dlg = $('#dlgMenu');
+  $('#mT').textContent = m.zh; $('#mRu').textContent = m.ru; $('#mPts').textContent = `★ ${Math.floor(S.pts)}`;
+  $('#mNote').textContent = free ? '早餐已包含在车票里，选一样就好。' : '午餐和晚餐用积分购买，点哪样乘务员就把哪样放到你桌上。';
+  $('#mGrid').innerHTML = m.items.map((it, i) => { const p = free ? 0 : it.price, poor = p > S.pts; return `<button class="dish" data-i="${i}" ${poor ? 'disabled title="积分不够"' : ''}><span class="p ${p ? '' : 'free'}">${p ? p + ' ★' : '免费'}</span><span class="e">${it.e}</span><div class="zh">${it.zh}</div><div class="ru">${it.ru}</div><div class="d">${it.d}</div></button>`; }).join('');
+  return new Promise(res => {
+    const done = it => { dlg.onclose = null; dlg.oncancel = null; if (dlg.open) dlg.close(); res(it); };
+    $('#mGrid').querySelectorAll('.dish').forEach(b => b.onclick = () => { const it = m.items[+b.dataset.i], p = free ? 0 : it.price; if (p > S.pts) return; if (p) spend(p, `${it.zh} −${p}★`); sound.chime && sound.beep(true); done(it); });
+    $('#mNo').onclick = () => done(null); dlg.oncancel = e => { e.preventDefault(); done(null); };
+    dlg.showModal();
+  });
+}
+function orderMeal() {
+  if (!ride || stage !== 'riding' || !interior) return;
+  if (scn) { sub('Проводник сейчас занят.', '乘务员正在忙，稍后再点。', 3); return; }
+  if (walk) { sub('', '先回座位再点餐', 2.5); return; }
+  if (foods.some(f => f.kind === 'meal')) { sub('', foods.some(f => f.kind === 'meal' && f.eat.left() > 0) ? '桌上的饭还没吃完' : '先按 C 请乘务员收走餐盘', 3); return; }
+  const h = (clockMin() / 60) % 24, k = h >= 5 && h < 11 ? 'breakfast' : h >= 11 && h < 16.5 ? 'lunch' : 'dinner';
+  staffVisit('staff', { id: 'order', item: k, menu: k, order: true, bubble: 'Меню, пожалуйста!' });
+}
+// ---------------- station lamp light rig: real lights at the nearest platform lamps at night ----------------
+const stLights = [0, 1, 2, 3].map(() => { const p = new THREE.PointLight('#ffd49a', 0, 34, 1.5); scene.add(p); return p; });
+const stTmp = new THREE.Vector3(); let stPrune = 0;
+function stationLightTick(dt) {
+  const k = THREE.MathUtils.smoothstep(nightK, .25, .6) * (1 - tunnelK);
+  if ((stPrune += dt) > 1 && world.stationLamps) { stPrune = 0; world.stationLamps = world.stationLamps.filter(l => { let o = l; while (o.parent) o = o.parent; return o === scene; }); }
+  const cand = [];
+  if (k > 0 && world.stationLamps) for (const l of world.stationLamps) { l.getWorldPosition(stTmp); const d = Math.abs(stTmp.x - camera.position.x); if (d < 90) cand.push([d, stTmp.x, stTmp.y, stTmp.z]); }
+  cand.sort((a, b) => a[0] - b[0]);
+  stLights.forEach((p, i) => { const c = cand[i]; if (c) { p.position.set(c[1], c[2] - .35, c[3] + .2); p.intensity = 55 * k; } else p.intensity = 0; });
+}
+
+// ---------------- drinking tea (T, or now and then on a break) ----------------
+let drink = null, drinkHead = 0;
+const dTmp = new THREE.Vector3(), dQ = new THREE.Quaternion(), dQ2 = new THREE.Quaternion(), YAX = new THREE.Vector3(0, 1, 0);
+function drinkTea(auto = false) {
+  if (!interior || !interior.tea || drink || eating || walk || (scn && (scn.cam || !scn.inside)) || view !== 'cabin' || look.turnTarget) return false;
+  const tg = interior.tea;
+  if (tg.userData.level < .08) { if (!auto) sub('Чай закончился…', '茶喝完了，等乘务员再送一杯吧', 3); return false; }
+  drink = { t: 0, home: tg.position.clone(), q0: tg.quaternion.clone(), sipped: false }; return true;
+}
+function drinkTick(dt) {
+  const tg = interior && interior.tea;
+  if (!drink || !tg) { drinkHead *= Math.max(0, 1 - dt * 4); return; }
+  if ((scn && (scn.cam || !scn.inside)) || look.turnTarget || view !== 'cabin') { tg.position.copy(drink.home); tg.quaternion.copy(drink.q0); drink = null; return; }
+  drink.t += dt; const t = drink.t, D = 4.6;
+  // lift 0-1.2s, sip 1.2-3.0s, put down 3.0-4.6s
+  const up = t < 1.2 ? easeIO(t / 1.2) : t < 3.0 ? 1 : 1 - easeIO(Math.min(1, (t - 3.0) / 1.6));
+  const tilt = t < 1.0 ? 0 : t < 1.6 ? easeIO((t - 1.0) / .6) : t < 2.7 ? 1 : t < 3.3 ? 1 - easeIO((t - 2.7) / .6) : 0;
+  // in front of the mouth, a bit low and to the right hand
+  dTmp.set(.03, -.1 + .02 * tilt, -.24 + .04 * tilt).applyQuaternion(camera.quaternion).add(camera.position); interior.group.worldToLocal(dTmp);
+  const arc = Math.sin(up * Math.PI) * .06;
+  tg.position.lerpVectors(drink.home, dTmp, up); tg.position.y += arc - .03 * tilt;
+  const yaw = Math.atan2(interior.eye.x - tg.position.x, interior.eye.z - tg.position.z);
+  dQ.setFromAxisAngle(YAX, yaw); dQ2.setFromAxisAngle(XAX, .75 * tilt * up); dQ.multiply(dQ2);
+  tg.quaternion.copy(drink.q0).slerp(dQ, Math.min(1, up * 1.5));
+  drinkHead = .07 * tilt * up;
+  if (!drink.sipped && t > 1.5) { drink.sipped = true; sound.sip && sound.sip(); tg.userData.setLevel(tg.userData.level - .16); }
+  if (t >= D) { tg.position.copy(drink.home); tg.quaternion.copy(drink.q0); drink = null; sound.clink && sound.clink(); }
+}
+
+// ---------------- ride lifecycle ----------------
+let previewRoute = null;
+// ---------------- a ride survives closing the tab / app: it is saved every few seconds and picked up again on the next launch ----------------
+// While closed, the train keeps running on real time: on reopening the ride jumps ahead, focus minutes in the gap count, and if the
+// train has arrived meanwhile the ride is settled as arrived.
+let rideSavedAt = 0;
+function saveRide() {
+  if (!ride || stage === 'boarding') return;
+  const r = ride.route;
+  S.cur = { v: 1, a: r.a.id, b: r.b.id, car: ride.car, t: ride.t, pomoT: ride.pomoT, cb: ride.cb, pts: ride.pts, ph: ride.ph,
+    sleep: !!ride.sleep, nap: !!ride.nap, napUntil: ride.napUntil || 0, insp: ride.insp, clock0: ride.clock0, date: ride.date, from: ride.from,
+    fired: [...ride.fired], bf: [...ride.bf], ann: [...ride.ann], boarded: [...ride.boardedStops], planCur: ride.planCur, alight: ride.alight || null, plat: plat ? plat.st.id : null, weather, wall: Date.now() };
+  rideSavedAt = performance.now(); save();
+}
+addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveRide(); });
+addEventListener('pagehide', saveRide);
+function resumeRide() {
+  const c = S.cur; if (!c || c.v !== 1) return false;
+  const a = ST[c.a], b = ST[c.b], car = CAR(c.car);
+  if (!a || !b) { S.cur = null; save(); return false; }
+  const r = mkRoute(a, b, car.id); if (!r || r.err) { S.cur = null; save(); return false; }
+  let gap = Math.max(0, (Date.now() - (c.wall || Date.now())) / 1000), endNote = null;
+  if (c.alight || c.plat) {            // booked to get off / was out on the platform: did that stop come (and go) while away?
+    const i = r.pts.findIndex(p => p.st.id === (c.plat || c.alight) && p.t + 1 >= (c.plat ? 0 : c.t)), pt = r.pts[i];
+    if (pt) {
+      const dep = pt.t + (pt.dwell || 0);
+      if (c.plat && c.t + gap * XS >= dep - 1) { gap = Math.max(0, (pt.t + 1 - c.t) / XS); endNote = `发车时你不在车上：列车开走了，你留在了 ${pt.st.zh} 站，这趟行程按放弃结算。`; }
+      else if (c.alight && c.t + gap * XS >= pt.t) { gap = Math.max(0, (pt.t + 1 - c.t) / XS); endNote = `你离开期间列车到了 ${pt.st.zh}，你按计划在这站下了车。`; }
+    }
+  }
+  ride = { route: r, car: car.id, t: c.t, pomoT: c.pomoT, sleep: false, sleepK: 0, awake: false, done: false, fired: new Set(c.fired), cb: c.cb, pts: c.pts, ph: c.ph,
+    nextFreight: 45 + Math.random() * 60, insp: c.insp, ann: new Set(c.ann), boardedStops: new Set(c.boarded), bf: new Set(c.bf), collectAt: 0,
+    clock0: c.clock0, date: c.date, from: c.from, planCur: c.planCur, napUntil: c.napUntil, alight: c.alight || null };
+  // the gap: which of its minutes were focus time (no plan → all of them; asleep at closing → not until the wake-up)
+  const B = planBlocks(), m0 = c.clock0 + c.t / 60, mins = Math.floor(gap / 60);
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const night = mm => { const h = ((mm % 1440) + 1440) % 1440; return h >= 23 * 60 || h < 7 * 60; };
+  let focus = 0;
+  for (let i = 0; i < Math.min(mins, 7 * 1440); i++) {
+    const m = m0 + i, wallMin = nowMin - mins + i;
+    if (c.sleep && (c.nap ? m < c.napUntil : night(wallMin))) continue;
+    if (B && B.length) { const blk = blockAt(B, m); if (blk && blk.type !== 'focus') continue; }
+    focus += 60;
+  }
+  ride.t = c.t + gap * XS; ride.pomoT = c.pomoT + focus * XS;
+  // pomodoros finished while away
+  const ph = phaseAt(ride.pomoT), cb = ph.k + (ph.ph === 'break' ? 1 : 0), got = Math.max(0, cb - ride.cb);
+  ride.ph = ph.ph;
+  setupInterior(car.id); setupTrain(r, car.id); prepareWorld(r);
+  weather = c.weather || pickWeather(); applyVisibility();
+  $('#plan').classList.add('hide'); $('#toggle').style.display = 'block'; $('#hud').style.display = 'block'; $('#go').textContent = '下车（放弃行程）';
+  stage = 'riding'; rideT = ride.t; setView('cabin');
+  if (got) { const n = Math.round(S.focus / 25 * 10 * car.mult * PTS_X * 10) / 10 * got; ride.cb = cb; ride.pts = Math.round((ride.pts + n) * 10) / 10; award(Math.round(n * 10) / 10); }
+  const away = gap >= 3600 ? `${Math.floor(gap / 3600)} 小时 ${Math.round(gap % 3600 / 60)} 分钟` : `${Math.max(1, Math.round(gap / 60))} 分钟`;
+  if (endNote) { ride.awayNote = endNote; ride.alighting = true; setTimeout(() => { if (ride) finishRide(false); }, 300); }
+  else if (ride.t >= r.sec) {                                        // arrived while away
+    // the normal arrival (announcement, getting off) runs on the next tick; the summary says what happened meanwhile
+    ride.awayNote = `你离开的 ${away}里，列车已经到达 ${r.b.zh}` + (got ? `，期间完成 ${got} 个番茄` : '') + '。';
+  } else {
+    if (c.sleep && (c.nap ? absMin() < c.napUntil : night(nowMin))) { ride.napUntil = c.napUntil; setSleep(true, c.nap ? 'nap' : 'key'); }
+    sub('С возвращением!', gap > 90 ? `欢迎回来。你离开了 ${away}，火车一直在开` + (got ? `，期间完成 ${got} 个番茄 +${Math.round(S.focus / 25 * 10 * car.mult * PTS_X * got * 10) / 10}★` : '') : '欢迎回来，继续这趟车', 7);
+    ml.want = true; setTimeout(lockMouse, 400);
+  }
+  rideSavedAt = performance.now();
+  return true;
+}
+// ---------------- in-page yes/no box (window.confirm is refused in the online viewer) ----------------
+function askBox(text, ok = '确定', no = '取消') {
+  return new Promise(res => {
+    const d = $('#dlgAsk'); $('#askT').innerHTML = text; $('#askOk').textContent = ok; $('#askNo').textContent = no;
+    const done = v => { d.close(); $('#askOk').onclick = $('#askNo').onclick = null; d.oncancel = null; res(v); };
+    $('#askOk').onclick = () => done(true); $('#askNo').onclick = () => done(false); d.oncancel = e => { e.preventDefault(); done(false); };
+    d.showModal();
+  });
+}
+window.askBox = askBox;
+
+// ---------------- getting off: only at a station ----------------
+// While moving, "下车" books getting off at the next stop. While standing at a station you can get off right away,
+// or walk out through the open door onto the platform; if the train leaves without you, the ride ends there.
+function stopNow() { if (!ride) return null; const st = routeAt(ride.route, ride.t); return st.atStation && st.atStation.stop && st.dwellLeft !== undefined ? { pt: st.atStation, left: st.dwellLeft } : null; }
+function nextStopPt() { const r = ride.route, st = routeAt(r, ride.t); return r.pts.find((p, i) => i > st.i && (p.stop || i === r.pts.length - 1)); }
+function updateGoBtn() {
+  const b = $('#go'); let t;
+  if (!ride) t = '检票上车';
+  else if (stage !== 'riding') t = '下车';
+  else if (stopNow()) t = `在本站下车（${stopNow().pt.st.zh}）`;
+  else if (ride.alight) t = `取消：${ST[ride.alight].zh} 下车`;
+  else t = '下一站下车';
+  if (b.textContent !== t) b.textContent = t;
+}
+async function getOffBtn() {
+  if (ride && stage === 'boarding') {          // not on the train when it leaves = the ride is given up
+    if (await askBox('不坐这趟车了？<br>列车发车时你不在车上，这趟行程按放弃结算。', '不坐了', '上车') && ride && stage === 'boarding') { ride.awayNote = '发车前你没有上车，这趟行程按放弃结算。'; if (scn && scn.cleanup) scn.cleanup(); scn = null; fade(false); finishRide(false); }
+    return;
+  }
+  if (!ride || stage !== 'riding' || ride.alighting) return;
+  if (plat) { if (await askBox(`就在 <b>${plat.st.zh}</b> 站下车，不回车上了？<br>没有到站奖励。`, '下车', '再想想')) alightHere(`你在 ${plat.st.zh} 站下了车。`); return; }
+  const here = stopNow();
+  if (here) {
+    if (await askBox(`在 <b>${here.pt.st.zh}</b>（${here.pt.st.name.replace(/ \(.+\)/, '')}）下车？<br>这趟车就到这里，没有到站奖励。`, '下车', '继续坐')) alightHere('你在停站时下了车。');
+    return;
+  }
+  if (ride.alight) { ride.alight = null; sub('Хорошо, едем дальше.', '好的，不下车了，继续坐下去', 3); updateGoBtn(); return; }
+  const r = ride.route, nx = nextStopPt();
+  if (!nx || nx === r.pts[r.pts.length - 1]) { sub('', `下一站就是终点站 ${r.b.zh}，坐到终点还有到站奖励`, 4); return; }
+  const mins = Math.max(1, Math.round((nx.t - ride.t) / 60 / XS));
+  if (await askBox(`列车行驶中不能下车。<br>要在下一站 <b>${nx.st.zh}</b> 下车吗？大约 ${mins} 分钟后到，没有到站奖励。`, `在 ${nx.st.zh} 下车`, '不下了')) {
+    if (!ride) return;
+    ride.alight = nx.st.id; updateGoBtn();
+    sub(`Выходите на станции ${nx.st.name.replace(/ \(.+\)/, '')}.`, `好的，到 ${nx.st.zh} 你就下车（再按一次可以取消）`, 5);
+  }
+}
+function alightHere(note) {
+  if (!ride || ride.alighting === true) return;
+  ride.alighting = true; ride.awayNote = note;
+  if (plat) leavePlatform();
+  fade(true);
+  setTimeout(() => { if (ride) finishRide(false); fade(false); }, 900);
+}
+
+// ---------------- standing on the platform during a stop ----------------
+let plat = null;
+const PLAT_DOOR = { x: 11.15, z: -2.05 }, PLAT_Y = .9;
+function canStepOut() { const h = stopNow(); return !!(h && h.left / XS > 6 && doorsOpenK > .6 && walk && walk.k >= 1 && !walk.busy); }
+function stepOut() {
+  if (!canStepOut()) return;
+  const h = stopNow();
+  walk.busy = true; fade(true); sound.step(.8);
+  setTimeout(() => {
+    if (!ride || !walk) { fade(false); return; }
+    // whatever was in my hands goes back where it was
+    const held = walk.held;
+    if (held.L) { const tg = held.L.obj, home = tg.userData.home; interior.group.attach(tg); tg.position.copy(home.p); tg.quaternion.copy(home.q); }
+    if (held.R) { const o = held.R.obj, n = foods.filter(f => f.kind === 'snack').length, p = snackSpot(n); interior.group.attach(o); o.position.copy(p); o.quaternion.copy(faceMeQ(p)); addFood(o, 'snack'); }
+    walk = null; $('#walkUI').classList.remove('on'); $('#walkHint').classList.remove('on');
+    plat = { x: PLAT_DOOR.x - .3, z: -2.75, yaw: -.55, pitch: -.04, vel: new THREE.Vector3(), bob: 0, st: h.pt.st, warned: false, hintS: '' };
+    $('#platUI').classList.add('on'); $('#platN').textContent = h.pt.st.zh;
+    applyVisibility(); fade(false);
+    sub(`Станция ${h.pt.st.name.replace(/ \(.+\)/, '')}.`, `你下到了 ${h.pt.st.zh} 站的站台。发车前回到车门口按 E 上车，不然列车会开走`, 6);
+  }, 500);
+}
+function boardAgain() {
+  if (!plat) return;
+  fade(true); sound.step(.8);
+  setTimeout(() => {
+    leavePlatform();
+    if (ride && stage === 'riding') {
+      toggleWalk();
+      if (walk) { const d = walk.geo.spots.door; walk.k = 1; walk.pos.set(d.x, 0, d.z); walk.yaw = Math.PI / 2 + .3; walk.pitch = -.05; }
+      sub('С возвращением в вагон!', '回到车上了。Shift 回座位', 3);
+    }
+    fade(false);
+  }, 500);
+}
+function leavePlatform() { plat = null; $('#platUI').classList.remove('on'); $('#walkHint').classList.remove('on'); applyVisibility(); }
+function platTick(dt) {
+  if (!plat) return;
+  if (!ride || stage !== 'riding') { leavePlatform(); return; }
+  const h = stopNow();
+  if (!h || h.left / XS < 1.2) {                         // the doors shut and the train pulls out without me
+    const st = plat.st;
+    sub('Поезд ушёл.', `列车开走了——你留在了 ${st.zh} 站`, 6); sound.horn && sound.horn();
+    alightHere(`发车时你不在车上：列车开走了，你留在了 ${st.zh} 站，这趟行程按放弃结算。`);
+    return;
+  }
+  const left = Math.ceil(h.left / XS);
+  $('#platT').textContent = left > 90 ? `停站还有 ${Math.round(left / 60)} 分钟` : `${left} 秒后发车`;
+  if (left <= 30 && !plat.warned) { plat.warned = true; sub('Поезд скоро отправится!', '还有 30 秒发车，快回车上！', 4); }
+  // walk on the platform
+  const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0), sd = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+  const fx = -Math.sin(plat.yaw), fz = -Math.cos(plat.yaw), rx = Math.cos(plat.yaw), rz = -Math.sin(plat.yaw);
+  const tx = (fx * f + rx * sd) * 1.35, tz = (fz * f + rz * sd) * 1.35;
+  plat.vel.x += (tx - plat.vel.x) * Math.min(1, dt * 8); plat.vel.z += (tz - plat.vel.z) * Math.min(1, dt * 8);
+  plat.x = clamp(plat.x + plat.vel.x * dt, PLAT_DOOR.x - 16, PLAT_DOOR.x + 16); plat.z = clamp(plat.z + plat.vel.z * dt, -7.1, -2.45);
+  const sp = Math.hypot(plat.vel.x, plat.vel.z); plat.bob += dt * sp * 5.2;
+  if (sp > .3 && Math.floor(plat.bob / Math.PI) !== Math.floor((plat.bob - dt * sp * 5.2) / Math.PI)) sound.step(.45);
+  const near = Math.abs(plat.x - PLAT_DOOR.x) < 1.3 && plat.z > -3.6, hs = near ? 'E 回到车上' : '';
+  if (hs !== plat.hintS) { plat.hintS = hs; $('#walkHint').textContent = hs; $('#walkHint').classList.toggle('on', !!hs); }
+  plat.near = near;
+}
+function platCamera(dt) {
+  const sp = Math.min(1, Math.hypot(plat.vel.x, plat.vel.z) / 1.35);
+  camera.position.set(plat.x, PLAT_Y + 1.62 + Math.sin(plat.bob * 2) * .022 * sp, plat.z);
+  camera.rotation.set(plat.pitch, plat.yaw, Math.sin(plat.bob) * .004 * sp, 'YXZ');
+  camera.fov += (look.fov - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix();
+}
+function startRide() {
+  sound.init();
+  const r = currentRoute(); if (r.err) return msg(r.err);
+  const car = CAR(S.car); if (r.km > car.range) return msg(`${car.zh} 最远只能乘 ${car.range} км，请换更高等级车厢`);
+  ride = { route: r, car: car.id, t: 0, pomoT: 0, sleep: false, sleepK: 0, awake: false, done: false, fired: new Set(), cb: 0, pts: 0, nextFreight: 45 + Math.random() * 60, insp: false, ann: new Set(), boardedStops: new Set(), bf: new Set(), collectAt: 0, clock0: clockMin(), date: todayStr(), from: S.at };
+  setupInterior(car.id); setupTrain(r, car.id); prepareWorld(r);
+  weather = pickWeather(); applyVisibility();
+  stage = 'boarding'; $('#plan').classList.add('hide'); $('#toggle').style.display = 'block'; $('#hud').style.display = 'block'; $('#go').textContent = '下车（放弃行程）';
+  fade(true); setTimeout(() => { if (ride && stage === 'boarding' && ride.route === r) boardingScene(r); }, 650);
+}
+function abandonRide() { if (!ride) return; scn = null; finishRide(false); }
+function finishRide(arrived) {
+  const r = ride.route, car = CAR(ride.car);
+  let bonus = 0; if (arrived) { bonus = Math.floor(r.km / 5 * car.mult * PTS_X); award(bonus); }
+  const total = Math.round((ride.pts + bonus) * 10) / 10;
+  S.hist.unshift({ d: new Date().toLocaleDateString(), a: r.a.name, az: r.a.zh, b: r.b.name, bz: r.b.zh, km: Math.round(r.km), pts: total, ok: arrived }); S.hist = S.hist.slice(0, 30); save();
+  $('#rT').textContent = arrived ? `到站：${r.b.name} ${r.b.zh}` : '提前下车';
+  const here = arrived ? r.b : ST[lastStopId()];
+  $('#rB').innerHTML = (ride.awayNote ? `<div style="margin-bottom:6px;color:var(--gold)">${ride.awayNote}</div>` : '') + (arrived ? `乘坐 <b>${Math.round(r.km)} км</b> · ${car.zh}<br>专注 <b>${ride.cb}</b> 个番茄 · 获得 <b>${total} ★</b>（含到站奖励 ${bonus}）` : `本次获得 <b>${total} ★</b>，没有到站奖励。<br>你在 <b>${here.zh}</b> 下了车。`) + `<div class="here">📍 现在你在 <b>${here.zh}</b>（${here.name.replace(/ \(.+\)/, '')}），下一趟车从这里出发。</div>` + planReview();
+  $('#dlgRes').showModal();
+  $('#sleep').classList.remove('on');
+  if (S.hist[0]) { const B = planBlocks(); if (B && B.length) S.hist[0].plan = `日程 ${B.filter(b => b.done === true).length}/${B.filter(b => b.s < absMin()).length}`; }
+  if (plat) leavePlatform();
+  unlockMouse(); S.cur = null; ride = null; stage = 'idle'; speed = 0; look.turnTarget = null; if (conductor) conductor.root.visible = false;
+  $('#go').textContent = '检票上车'; $('#plan').classList.remove('hide'); $('#toggle').style.display = 'none'; $('#hud').style.display = 'none';
+  S.at = here.id; S.from = here.id; S.line = here.line.id; { const st = here.line.stations, i = st.indexOf(here); S.to = (i < st.length - 1 ? st[i + 1] : st[i - 1]).id; }
+  if (S.plan && S.plan.key === routeKey(r)) S.plan = null;
+  walk = null; $('#walkUI').classList.remove('on'); $('#walkHint').classList.remove('on'); $('#planToast').classList.remove('on'); save();
+  fillSelects(); refreshPreview();
+}
+$('#rOk').onclick = () => $('#dlgRes').close();
+
+function clockMin() { if (QP.get('clock')) { const [h, m] = QP.get('clock').split(':').map(Number); return h * 60 + m + performance.now() / 60000 * XS; } const d = new Date(); return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60; }
+
+function rideTick(dt) {
+  const r = ride.route; ride.t += dt * XS; rideT = ride.t;
+  if (performance.now() - rideSavedAt > 10000) saveRide();
+  const st = routeAt(r, ride.t);
+  speed = st.v; dist = st.km * 1000;
+  if (st.done && stage === 'riding') {
+    stage = 'arrived'; speed = 0; sound.brake(false);
+    announce(`Поезд прибыл на конечную станцию ${r.b.name.replace(/ \(.+\)/, '')}. Благодарим вас за поездку!`, `列车已到达终点站 ${r.b.zh}。感谢您的乘坐！`);
+    setTimeout(() => { fade(true); setTimeout(arrivalScene, 700); }, 5000);
+    return;
+  }
+  // Stop at every intermediate station, slide the exterior doors, and let waiting passengers board.
+  let doorsOpen = 0;
+  const stop = st.atStation;
+  if (stop && stop.stop && st.dwellLeft !== undefined) {
+    const sid = stop.st.id;
+    const elapsedReal = (stop.dwell - st.dwellLeft) / XS, leftReal = st.dwellLeft / XS;
+    doorsOpen = Math.min(1, elapsedReal / 1.5, leftReal / 5);
+    if (doorsOpen > .7 && !ride.boardedStops.has(sid)) {
+      ride.boardedStops.add(sid);
+      const c = interior && interior.corridor;
+      if (c) {
+        const count = stop.st.major ? 2 : 1 + (Math.random() < .35 ? 1 : 0);
+        const dir = 1, startX = interior.X0 - .75;            // they climb in through the open vestibule door on the platform side
+        for (let i = 0; i < count; i++) {
+          const p = makePerson({ female: Math.random() < .5, hat: season === 'winter' && Math.random() < .5 });
+          const targetX = interior.X0 + 2.2 + i * 1.9 + Math.random() * 1.5;
+          p.root.position.set(startX - i * .9, 0, -HW + .55);
+          p.root.rotation.y = dir * Math.PI / 2; p.pose('walk', 0); interiorRoot.add(p.root);
+          walkers.push({ p, x1: targetX, dir, v: .82 + Math.random() * .18, t: 0, hold: false, boarding: true });
+        }
+        sub('Пассажиры садятся в поезд.', `${stop.st.zh}站有乘客上车。`, 4);
+      }
+    }
+  }
+  if (train && train.userData.setDoors) train.userData.setDoors(doorsOpen);
+  doorsOpenK = doorsOpen;
+  if (ride.alight && stop && stop.st.id === ride.alight && doorsOpen > .7 && !scn && !ride.alighting) { sub(`Станция ${stop.st.name.replace(/ \(.+\)/, '')}. Ваша остановка.`, `到 ${stop.st.zh} 了，你在这站下车`, 4); setTimeout(() => alightHere(`你按计划在 ${stop.st.zh} 站下了车。`), 2200); ride.alighting = 'soon'; }
+  updateGoBtn();
+  // announcements for stops / passing stations
+  const nx = st.next;
+  if (nx && st.segTotal) {
+    const left = (st.segTotal - st.segT) / XS, key = nx.st.id;
+    const final = nx === r.pts[r.pts.length - 1];
+    if ((nx.stop || final) && left < 75 && !ride.ann.has('a' + key)) { ride.ann.add('a' + key); announce(`Поезд прибывает на станцию ${nx.st.name.replace(/ \(.+\)/, '')}.${final ? ' Конечная.' : ` Стоянка ${Math.round(nx.dwell / 60)} ${nx.dwell >= 120 ? 'минуты' : 'минута'}.`}`, `列车即将到达 ${nx.st.zh}${final ? '，终点站' : `，停车 ${Math.round(nx.dwell / 60)} 分钟`}。`); }
+    if (!nx.stop && !final && left < 25 && !ride.ann.has('p' + key)) { ride.ann.add('p' + key); sub(`Проезжаем ${nx.st.name}`, `途经 ${nx.st.zh}`, 5); }
+    sound.brake(left < 30 && speed > 1 && speed < 25 && (nx.stop || final));
+  }
+  if (st.dwellLeft !== undefined) { if (st.dwellLeft < 8 && !ride.ann.has('d' + st.i)) { ride.ann.add('d' + st.i); const nn = r.pts.find((p, i) => i > st.i && (p.stop || i === r.pts.length - 1)); announce(`Осторожно, двери закрываются! Следующая остановка — ${nn.st.name.replace(/ \(.+\)/, '')}.`, `车门即将关闭，下一站 ${nn.st.zh}。`); setTimeout(() => sound.horn(), 4000); } }
+  // pomodoro
+  planTick();
+  { const pm = planMode(); if (!ride.sleep && (!pm || pm === 'focus')) ride.pomoT += dt * XS; }
+  const ph = phaseAt(ride.pomoT), cb = ph.k + (ph.ph === 'break' ? 1 : 0);
+  if (!ride.sleep && Math.random() < dt / (ph.ph === 'break' ? 35 : 240)) drinkTea(true);      // the passenger (you) sips now and then
+  if (cb > ride.cb) { ride.cb = cb; const n = Math.round(S.focus / 25 * 10 * CAR(ride.car).mult * PTS_X * 10) / 10; ride.pts += n; award(n, `完成一个番茄 +${n}★`); sound.chime(); sub('Перерыв! Можно размяться и выпить чаю.', `完成第 ${cb} 个番茄，休息 ${S.brk} 分钟`, 6); }
+  if (ride.ph && ride.ph !== ph.ph && ph.ph === 'focus') { sound.chime(); sub('Продолжаем работу.', '休息结束，继续专注', 4); }
+  ride.ph = ph.ph;
+  // staff by clock
+  const cm = clockMin();
+  if (ride.collectAt && ride.t > ride.collectAt && !scn && !walk && !plat && !eating && !ride.sleep) { ride.collectAt = 0; if (foods.some(f => f.kind === 'meal' && f.eat.left() === 0)) staffVisit('collect', { item: 'collect' }); }
+  if (!scn && !ride.sleep && !walk && !plat) for (const ev of STAFF) { const [h, m] = ev.t.split(':').map(Number), em = h * 60 + m; let d = cm - em; if (d < 0) d += 1440; if (d >= 0 && d < 20 && !ride.fired.has(ev.id)) { ride.fired.add(ev.id); if (ev.menu === 'breakfast' && ride.bf.has(dayIdx())) continue; if (ev.menu && foods.some(f => f.kind === 'meal')) continue; if (staffVisit('staff', ev)) break; } }
+  // ticket inspection
+  sleepTick(dt, cm);
+  if (!scn && !walk && !plat && !ride.sleep && !ride.insp && r.sec > 1200 && ride.t > r.sec * .3) { ride.insp = true; staffVisit('inspect'); }
+  // oncoming freight
+  if (speed > 8 && ride.t > ride.nextFreight && !freight && !world.eventsIn(dist - 1500, dist + 2500).some(e => e.type === 'station' || e.type === 'tunnel' || e.type === 'bridge')) spawnFreight();
+  if (ride.t > ride.nextFreight && freight) ride.nextFreight = ride.t + 30;
+  // spoon clinks
+  if (speed > 5 && Math.random() < dt * .08) sound.spoon();
+}
+
+// oncoming trains on the neighbour track: freight, EMU (Lastochka / Sapsan) or a long-distance coach train
+let freight = null;
+function spawnFreight(kind) {
+  const r = Math.random(); kind = kind || (r < .5 ? 'freight' : r < .75 ? 'emu' : 'coach');
+  let g, v, len, off;
+  if (kind === 'freight') { g = makeFreight((Math.random() * 1e9) | 0, 30 + (Math.random() * 30 | 0)); v = 16 + Math.random() * 8; len = g.userData.len; off = 0; }
+  else {
+    g = buildTrain(kind === 'emu' ? (Math.random() < .5 ? 'Сапсан' : 'Ласточка') : 'night', kind === 'emu' ? 'seat' : 'kupe');
+    g.rotation.y = Math.PI; off = g.userData.frontX; len = g.userData.frontX - g.userData.rearX; v = kind === 'emu' ? 30 + Math.random() * 25 : 22 + Math.random() * 10;
+  }
+  g.position.set(1800 + off, 0, -4.1); scene.add(g);
+  freight = { g, v, len, off, kind, heard: false };
+  if (ride) ride.nextFreight = ride.t + 150 + Math.random() * 260;
+}
+function freightTick(dt) {
+  if (!freight) return; const f = freight; f.g.position.x -= (speed + f.v) * dt;
+  const head = f.g.position.x - f.off;
+  if (f.g.userData.update) f.g.userData.update(dt, f.v);
+  if (!f.heard && head < 60 + (speed + f.v) * 1.2) { f.heard = true; sound.horn(f.kind !== 'emu'); }
+  if (!f.met && head < 2) { f.met = true; sound.freightPass(f.len / (speed + f.v + .1)); sound.pressure && sound.pressure(); }
+  if (head + f.len < -800) { scene.remove(f.g); f.g.traverse(o => { if (o.isInstancedMesh) o.dispose(); }); freight = null; }
+}
+
+// ---------------- passengers walking along the aisle (more around lunch / dinner: to and from the dining car) ----------------
+let walkers = [], walkAcc = 0;
+function aisleTick(dt) {
+  if (!interior) return;
+  const c = interior.corridor;
+  if (ride && stage === 'riding' && !scn && walkers.length < 2) {
+    const cm = clockMin(), meal = (cm > 11.75 * 60 && cm < 14.5 * 60) || (cm > 18 * 60 && cm < 20.5 * 60);
+    walkAcc += dt; const rate = meal ? 1 / 30 : 1 / 150;
+    if (walkAcc > 4 && Math.random() < dt * rate) {
+      walkAcc = 0; const p = makePerson({ female: Math.random() < .5 }); const dir = Math.random() < .5 ? 1 : -1;
+      const back = Math.random() < .5;            // coming back from the dining car with something
+      if (back) p.hold('R', Math.random() < .6 ? teaGlass() : (() => { const b = new THREE.Mesh(new THREE.BoxGeometry(.12, .16, .08), new THREE.MeshStandardMaterial({ color: '#e9e2d0', roughness: .9 })); b.position.y = -.08; return b; })());
+      const lo = interior.X0 - 1.3, hi = Math.max(c.x0, c.x1);
+      const x0 = dir > 0 ? lo : hi, x1 = dir > 0 ? hi : lo;
+      p.root.position.set(x0, 0, c.z + (Math.random() - .5) * .08); p.root.rotation.y = dir * Math.PI / 2; interiorRoot.add(p.root);
+      walkers.push({ p, x1, dir, v: .9 + Math.random() * .35, t: Math.random() * 5, hold: back });
+    }
+  }
+  for (const w of walkers) {
+    if (walk && walk.k > .9 && Math.abs(walk.pos.z - c.z) < .5) {
+      const ahead = (walk.pos.x - w.p.root.position.x) * w.dir;
+      if (ahead > 0 && ahead < .8) { w.wait = (w.wait || 0) + dt; if (w.wait < 8) { w.p.pose('stand', w.t); if (w.wait > 1 && !w.asked) { w.asked = true; bubble(w.p, 'Разрешите пройти?', 2.5); sub('Разрешите пройти?', '有人想过去——让一让（退到连接处或座位旁）', 3); } continue; } }
+    }
+    w.t += dt; w.p.root.position.x += w.dir * w.v * dt * (speed > 1 ? 1 : 1);
+    if (w.boarding) w.p.root.position.z = c.z + (w.p.root.position.z - c.z) * .98;
+    w.p.pose('walk', w.t, 1); if (w.hold) { w.p.aR.sh.rotation.x = -.35; w.p.aR.el.rotation.x = -1.2; }
+    w.p.root.position.z += Math.sin(w.t * 1.7) * .0015 * Math.min(1, speed / 20);   // sway with the car
+  }
+  walkers = walkers.filter(w => { const done = (w.x1 - w.p.root.position.x) * w.dir < 0; if (done) interiorRoot.remove(w.p.root); return !done; });
+}
+
+// ---------------- background clock: keeps the ride + pomodoro going when the window is on another desktop / hidden ----------------
+// rAF stops when the window isn't visible; this 1 s timer takes over the simulation (no rendering) until frames resume.
+setInterval(() => {
+  const now = performance.now(); if (now - last < 600) return;          // frames are running normally
+  const raw = (now - last) / 1000; last = now;
+  try {
+    sceneTick(Math.min(raw, 2));
+    if (ride && stage === 'riding') rideTick(raw);
+    if (stage === 'arrived') speed = 0;
+    uiTick(raw);
+  } catch (e) { console.error(e); if (!window.__err) window.__err = String(e.stack || e); }
+}, 1000);
+
+// ---------------- per-frame ----------------
+function frame(now) { requestAnimationFrame(frame); step(now); }
+function step(now) {
+  const raw = Math.max(0, (now - last) / 1000), dt = Math.min(.1, raw); last = now; NOW += dt;
+  try {
+    // the ride runs on real elapsed time (not capped frame time), so a throttled / hidden window never loses minutes
+    sceneTick(Math.min(raw, 2)); mlTick();
+    if (ride && (stage === 'riding')) rideTick(raw);
+    if (stage === 'boarding' || stage === 'idle' || stage === 'arrived') { if (stage !== 'arrived') speed = 0; }
+    freightTick(dt); aisleTick(dt); readTick();
+    // environment info for audio / world
+    const ev = world.eventAt(dist);
+    const tunTarget = ev && ev.type === 'tunnel' && dist > ev.x0 + 5 && dist < ev.x1 - 5 ? 1 : 0;
+    tunnelK += (tunTarget - tunnelK) * Math.min(1, dt * 3);
+    const crossingNear = world.events.some(e => e.type === 'crossing' && Math.abs(e.x - dist) < 600);
+    world.update(dt, dist, speed, { crossingNear }); world.animatePeople(dt);
+    curveTick(dt); drinkTick(dt); movesTick(dt); eatTick(dt); walkTick(dt); platTick(dt); stationLightTick(dt); interiorRoot.rotation.x = scn && !scn.inside ? 0 : body.roll; if (train) train.rotation.x = body.roll * .8;
+    if (train && train.userData.update) train.userData.update(dt, speed);
+    updateSky(dt);
+    sound.update(dt, speed, dist, { curve: Math.abs(body.k), tunnel: tunnelK, bridge: ev && ev.type === 'bridge', welded: ride && ride.route.line.id === 'okt' });
+    if (crossingNear && speed > 3 && Math.random() < dt * 3) sound.bell(.05 + .1 * (1 - Math.min(1, Math.abs(world.events.find(e => e.type === 'crossing' && Math.abs(e.x - dist) < 600).x - dist) / 600)));
+    if (ev && ev.type === 'crossing' && !ev.horned && ride) { ev.horned = true; sound.horn(); }
+    if (ev && ev.type === 'station' && !ev.sw && speed > 3) { ev.sw = true; sound.switches(); }
+    // interior update
+    if (interior) {
+      const ph = ride ? (ride.sleep ? { ph: 'break' } : phaseAt(ride.pomoT)) : { ph: 'focus' };
+      const disp = ride ? [`${ride.route.a.name.replace(/ \(.+\)/, '')} — ${ride.route.b.name.replace(/ \(.+\)/, '')}`, `Скорость ${Math.round(speed * 3.6)} км/ч`, `Московское время ${mskTime()}`, `t° ${outsideTemp()}°C`] : ['РЖД · Добро пожаловать'];
+      if (Math.abs(interior.blind - blindT) > .001) interior.setBlind(interior.blind + clamp(blindT - interior.blind, -dt * 1.6, dt * 1.6));
+      interior.blindGlow((1 - nightK) * (1 - tunnelK) * .35 * interior.blind);
+      interior.laptop.setOpen(lapWant());
+      interior.update(dt, NOW, { phase: ph.ph, display: disp, vib: Math.min(1, speed / 30), doorOpen: interior.doorOpenK || 0 });
+      const night = nightK > .6 || (ride && ride.dim);
+      const sk = ride ? ride.sleepK : 0, lv = ride && ride.dim ? .06 : Math.max(tunnelK, nightK > .4 ? 1 : .9);
+      interior.setLights(lv * (1 - sk) + .015 * sk, !!(ride && (ride.dim || ride.sleep)));
+    }
+    // weather
+    updateWeather(dt);
+    updateRain(dt, weather === 'rain' && tunnelK < .5 ? 1 : 0, speed);
+    updateCamera(dt);
+    // exposure (auto)
+    const inside = scn ? scn.inside : view === 'cabin' && !plat;
+    const expT = inside ? (nightK > .5 ? 1.1 : .62) + tunnelK * .35 : (nightK > .5 ? 1.0 : .5);
+    renderer.toneMappingExposure += (expT - renderer.toneMappingExposure) * Math.min(1, dt * 1.5);
+    grade.uniforms.uTime.value = NOW; grade.uniforms.uWarm.value = inside ? .6 : .15;
+    bloom.strength = nightK > .5 || tunnelK > .5 ? .35 : .1;
+    composer.render();
+    uiTick(dt);
+  } catch (e) { console.error(e); if (!window.__err) { window.__err = String(e.stack || e); } }
+}
+function updateWeather(dt) {
+  const ox = 0;
+  if (weather === 'rain') {
+    const wind = speed * .9 + 2;
+    for (let i = 0; i < RN; i++) { const o = i * 6; let x = rainPos[o] - wind * dt, y = rainPos[o + 1] - 16 * dt; if (y < -1.3) { y += 22; x = (Math.random() - .3) * 90; } if (x < -40) x += 90; rainPos[o] = x; rainPos[o + 1] = y; rainPos[o + 3] = x + wind * .035; rainPos[o + 4] = y + .5; rainPos[o + 5] = rainPos[o + 2]; }
+    rainGeo.attributes.position.needsUpdate = true; rain.position.x = camera.position.x * 0;
+  }
+  if (weather === 'snow') {
+    const wind = speed * .95 + 1;
+    for (let i = 0; i < SN; i++) { const o = i * 3; let x = snowPos[o] - wind * dt + Math.sin(NOW + i) * .3 * dt, y = snowPos[o + 1] - 1.3 * dt; if (y < -1.3) { y += 22; x = (Math.random() - .3) * 90; } if (x < -40) x += 90; snowPos[o] = x; snowPos[o + 1] = y; }
+    snowGeo.attributes.position.needsUpdate = true;
+  }
+}
+function mskTime() { const d = new Date(Date.now() + (new Date().getTimezoneOffset() + 180) * 60000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function outsideTemp() { const g = ride ? geoAt(ride.route, dist / 1000) : { lat: 56 }; const base = { winter: -14, spring: 6, summer: 21, autumn: 6 }[season]; return Math.round(base - (g.lat - 55) * .6 - nightK * 5); }
+
+// ---------------- UI ----------------
+let uiAcc = 0;
+function uiTick(dt) {
+  if (subT > 0) { subT -= dt; if (subT <= 0) $('#sub').classList.remove('on'); }
+  if (bubbleT > 0 && bubbleObj) {
+    bubbleT -= dt; const p = headWorld(bubbleObj).add(new THREE.Vector3(0, .35, 0)).project(camera);
+    const b = $('#bubble'); if (p.z < 1 && Math.abs(p.x) < 1.1) { b.style.left = (p.x * .5 + .5) * innerWidth + 'px'; b.style.top = (-p.y * .5 + .5) * innerHeight + 'px'; b.classList.add('on'); } else b.classList.remove('on');
+    if (bubbleT <= 0) b.classList.remove('on');
+  }
+  uiAcc += dt; if (uiAcc < .2) return; uiAcc = 0;
+  if (ride) {
+    const r = ride.route, ph = phaseAt(ride.pomoT), st = routeAt(r, ride.t);
+    const B = planBlocks(), now = absMin(), cur = B && blockAt(B, now), nb = B && nextBlock(B, now), pm = planMode();
+    if (stage !== 'boarding' && pm && pm !== 'focus') {
+      const p = PT[pm]; $('#hPh').textContent = `日程 · ${p.ico} ${cur && cur.title ? cur.title : p.zh}`;
+      $('#hTm').textContent = cur ? fmt((cur.e - now) * 60) : nb ? fmt((nb.s - now) * 60) : '--:--';
+    } else {
+      $('#hPh').textContent = (stage === 'boarding' ? '检票上车' : ph.ph === 'focus' ? `专注 · 第 ${ph.k + 1} 个番茄${cur && cur.title ? ' · ' + cur.title : ''}` : '休息 · 喝杯茶');
+      $('#hTm').textContent = fmt(ph.left / XS);
+    }
+    $('#hPlanRow').style.display = B && B.length ? '' : 'none';
+    if (B && B.length) $('#hPlan').textContent = nb ? `${fmtHM(nb.s)} ${PT[nb.type].ico} ${nb.title || PT[nb.type].zh}` : '今天的安排都结束了';
+    $('#hBar').style.width = (100 * ride.t / r.sec).toFixed(1) + '%';
+    const nx = st.next; $('#hNext').textContent = nx ? `${nx.st.zh} · ${fmt(((st.segTotal || 0) - (st.segT || 0)) / XS)}` : r.b.zh;
+    $('#hSpd').textContent = Math.round(speed * 3.6) + ' км/ч';
+    $('#hKm').textContent = `${(dist / 1000).toFixed(1)} / ${Math.round(r.km)} км`;
+    const g = geoAt(r, dist / 1000), loc = new Date(Date.now() + (new Date().getTimezoneOffset() * 60000) + g.lon / 15 * 3600000);
+    $('#hClk').textContent = mskTime() + ' · ' + String(loc.getHours()).padStart(2, '0') + ':' + String(loc.getMinutes()).padStart(2, '0');
+    $('#hPts').textContent = '★ ' + S.pts + (ride.pts ? `（本次 +${ride.pts}）` : '');
+  }
+}
+function msg(t) { $('#err').textContent = t || ''; }
+function fillSelects() {
+  const here = hereStation(), city = cityOf(here);
+  const lines = LINES.filter(l => l.stations.some(st => cityOf(st) === city));
+  if (!lines.includes(LINES.find(l => l.id === S.line))) S.line = here.line.id;
+  $('#selLine').innerHTML = lines.map(l => `<option value="${l.id}">${l.zh}</option>`).join('');
+  $('#selLine').value = S.line;
+  const L = LINES.find(l => l.id === S.line) || here.line, from = L.stations.find(st => cityOf(st) === city) || here;
+  S.from = from.id;
+  $('#selFrom').innerHTML = `<option value="${from.id}">📍 ${from.name.replace(/ \(.+\)/, '')} ${from.zh}</option>`; $('#selFrom').disabled = true;
+  $('#selTo').innerHTML = L.stations.filter(st => st !== from).map(s => `<option value="${s.id}">${s.name.replace(/ \(.+\)/, '')} ${s.zh} · ${Math.abs(s.km - from.km)} км</option>`).join('');
+  if (!ST[S.to] || ST[S.to].line !== L || S.to === from.id) { const i = L.stations.indexOf(from); S.to = (i < L.stations.length - 1 ? L.stations[i + 1] : L.stations[i - 1]).id; }
+  $('#selTo').value = S.to;
+  const xfer = from !== here ? ` · 市内换乘到 <b>${from.zh}</b>` : '';
+  $('#here').innerHTML = `📍 你现在在 <b>${here.zh}</b>${xfer}<br><span>出发站不能改——想去别处，只能坐火车过去。${lines.length > 1 ? `这座城市有 ${lines.length} 条线路可以换乘。` : ''}</span>`;
+  save(); updateUI();
+}
+$('#selLine').onchange = () => { S.line = $('#selLine').value; S.to = ''; fillSelects(); refreshPreview(); };
+$('#selTo').onchange = () => { S.to = $('#selTo').value; save(); updateUI(); refreshPreview(); };
+function updateUI() {
+  $('#pPts').textContent = '★ ' + S.pts;
+  const r = currentRoute(), car = CAR(S.car);
+  if (r.err) { $('#sum').innerHTML = ''; msg(r.err); }
+  else {
+    msg(r.km > car.range ? `${car.zh} 最远 ${car.range} км，这段 ${Math.round(r.km)} км 需要更高等级车厢` : '');
+    const h = Math.floor(r.sec / 3600), m = Math.round(r.sec % 3600 / 60), poms = Math.floor(r.sec / ((S.focus + S.brk) * 60));
+    const est = Math.round((poms * S.focus / 25 * 10 * car.mult + r.km / 5 * car.mult) * PTS_X);
+    $('#sum').innerHTML = `距离 <b>${Math.round(r.km)} км</b> · 列车 <b>${r.day ? r.train : '«' + (TRAIN_NAME[r.line.id] || 'Россия') + '»'}</b><br>行程 <b>${h ? h + ' 小时 ' : ''}${m} 分钟</b>（真实时长）· 约 <b>${poms}</b> 个番茄<br>途经 ${r.pts.length - 2} 站 · 预计积分 <b>+${est} ★</b>`;
+  }
+  $('#cars').innerHTML = CARS.map(c => { const own = S.owned[c.id]; return `<div class="car ${S.car === c.id ? 'sel' : ''}" data-id="${c.id}"><div><div class="n">${c.zh} · ${c.ru}</div><div class="d">最远 ${c.range > 9999 ? '不限' : c.range + ' км'} · 噪音 ${Math.round(c.noise * 100)}% · 积分 ×${c.mult}</div></div><div class="p">${own ? (S.car === c.id ? '✓ 使用中' : '已拥有') : '★ ' + c.price}</div></div>`; }).join('');
+  document.querySelectorAll('.car').forEach(el => el.onclick = () => {
+    if (ride) return; const c = CAR(el.dataset.id);
+    if (!S.owned[c.id]) { if (S.pts < c.price) { msg(`积分不够：需要 ${c.price} ★`); return; } askBox(`用 <b>${c.price} ★</b> 解锁「${c.zh}」？`, '解锁').then(y => { if (!y || ride || S.pts < c.price || S.owned[c.id]) return; S.pts -= c.price; S.owned[c.id] = 1; S.car = c.id; save(); updateUI(); refreshPreview(); }); return; }
+    S.car = c.id; save(); updateUI(); refreshPreview();
+  });
+  $('#go').disabled = !ride && (r.err || r.km > car.range);
+  $('#hist').innerHTML = S.hist.length ? S.hist.map(h => `<div>${h.d} · ${h.az} → ${h.bz} · ${h.km} км · ${h.ok ? '+' + h.pts + '★' : '提前下车'}</div>`).join('') : '<div>还没有乘车记录</div>';
+  $('#staffList').innerHTML = STAFF.map(s => `<div>${s.t} · ${s.zh}</div>`).join('');
+  updatePlanBtn();
+}
+$('#go').onclick = () => { if (ride) getOffBtn(); else startRide(); };
+// ---- save code: carry progress between devices / versions (Mac app, online, GitHub copy) ----
+function saveCode() {
+  if (ride) saveRide();
+  const d = Object.assign({}, S); for (const k of ['spTok', 'spClient', 'spRef', 'spExp']) delete d[k];
+  const bytes = new TextEncoder().encode(JSON.stringify(d)); let bin = ''; bytes.forEach(b => bin += String.fromCharCode(b));
+  return 'RZD1:' + btoa(bin);
+}
+function readCode(code) {
+  const m = /RZD1:([A-Za-z0-9+/=\s]+)/.exec(code || ''); if (!m) return null;
+  try { const bin = atob(m[1].replace(/\s+/g, '')), bytes = Uint8Array.from(bin, c => c.charCodeAt(0)); const d = JSON.parse(new TextDecoder().decode(bytes)); return d && typeof d === 'object' && 'pts' in d && d.owned ? d : null; } catch (e) { return null; }
+}
+$('#sExp').onclick = async () => {
+  const code = saveCode();
+  const y = await askBox(`这是你现在的存档码（★ ${S.pts}${ride ? '，含正在坐的这趟车' : ''}）。复制后，到另一台设备的「粘贴存档码」里粘贴：<textarea readonly style="width:100%;height:90px;margin-top:8px;font:11px ui-monospace,monospace;word-break:break-all">${code}</textarea>`, '复制', '关闭');
+  if (y) { try { await navigator.clipboard.writeText(code); msg('已复制存档码'); } catch (e) { msg('浏览器不让自动复制：请在框里全选后手动复制'); } }
+};
+$('#sImp').onclick = async () => {
+  const y = await askBox('把另一台设备上复制的存档码粘贴到这里：<textarea id="impCode" style="width:100%;height:90px;margin-top:8px;font:11px ui-monospace,monospace"></textarea><div style="color:var(--mute);font-size:12px;margin-top:6px">载入后，这台设备现在的进度会被替换。</div>', '载入', '取消');
+  if (!y) return;
+  const d = readCode(($('#impCode') || {}).value);
+  if (!d) { msg('存档码不对，请检查有没有复制完整'); return; }
+  const keep = { spTok: S.spTok, spClient: S.spClient };
+  const L = window.__LS || localStorage;
+  try { L.setItem('rzd3d', JSON.stringify(Object.assign(d, keep))); L.setItem('rzd3d_at', String(Date.now())); } catch (e) { msg('保存失败'); return; }
+  ride = null; location.reload();
+};
+$('#platBoard').onclick = () => boardAgain();
+$('#platStay').onclick = () => getOffBtn();
+$('#toggle').onclick = () => $('#plan').classList.toggle('hide');
+$('#planBtn').onclick = () => openPlanner(); $('#planV').onclick = () => openPlanner();
+// settings
+const bindNum = (id, key) => { const el = $(id); el.value = S[key]; el.onchange = () => { S[key] = clamp(+el.value || DEF[key], +el.min, +el.max); el.value = S[key]; save(); updateUI(); }; };
+bindNum('#sF', 'focus'); bindNum('#sB', 'brk');
+const bindSel = (id, key, f) => { const el = $(id); el.value = S[key]; el.onchange = () => { S[key] = el.value; save(); f && f(); }; };
+bindSel('#sLight', 'light'); bindSel('#sWx', 'wx', () => { weather = pickWeather(); applyVisibility(); }); bindSel('#sSea', 'sea', () => refreshPreview()); bindSel('#sQ', 'q', () => setupComposer());
+$('#sVol').value = S.vol; $('#sVol').oninput = () => { S.vol = +$('#sVol').value; sound.setVolume(S.vol); save(); };
+$('#sTts').checked = S.tts; $('#sTts').onchange = () => { S.tts = $('#sTts').checked; save(); };
+
+function refreshPreview() {
+  if (ride) return;
+  previewRoute = currentRoute(); if (previewRoute.err) return;
+  setupInterior(S.car); setupTrain(previewRoute, S.car); prepareWorld(previewRoute); weather = pickWeather(); applyVisibility();
+}
+
+// ---------------- map (wheel / pinch zoom, drag pan, follow train) ----------------
+const MV = { z: 1, cx: null, cy: null, follow: false, pickFrom: true, drag: null, moved: 0 };
+function mapBase() {
+  const W = innerWidth, H = innerHeight, lon0 = 28, lon1 = 135, lat0 = 42, lat1 = 70;
+  const k = Math.min((W - 120) / ((lon1 - lon0) * .55), (H - 120) / (lat1 - lat0));
+  return { W, H, P: (lat, lon) => [60 + (lon - lon0) * .55 * k, 60 + (lat1 - lat) * k] };
+}
+function drawMap() {
+  const svg = $('#mapSvg'), { W, H, P: P0 } = mapBase();
+  if (MV.cx == null) { MV.cx = W / 2; MV.cy = H / 2; }
+  if (MV.follow && ride) { const g = geoAt(ride.route, dist / 1000); [MV.cx, MV.cy] = P0(g.lat, g.lon); }
+  const z = MV.z, P = (lat, lon) => { const [x, y] = P0(lat, lon); return [(x - MV.cx) * z + W / 2, (y - MV.cy) * z + H / 2]; };
+  const fs = Math.min(15, 11 + Math.log2(z)), sw = Math.min(7, 3.5 * Math.sqrt(z));
+  let h = `<rect width="${W}" height="${H}" fill="transparent"/>`;
+  // faint graticule so zoom/pan has a sense of place
+  for (let lon = 30; lon <= 135; lon += 10) { const [x1, y1] = P(42, lon), [x2, y2] = P(72, lon); h += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#ffffff0d"/>`; }
+  for (let lat = 45; lat <= 70; lat += 5) { const [x1, y1] = P(lat, 26), [x2, y2] = P(lat, 140); h += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#ffffff0d"/>`; }
+  for (const L of LINES) {
+    h += `<polyline fill="none" stroke="${L.color}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round" points="${L.stations.map(s => P(s.lat, s.lon).join(',')).join(' ')}"/>`;
+    L.stations.forEach((s, i) => {
+      const [x, y] = P(s.lat, s.lon); if (x < -80 || y < -40 || x > W + 80 || y > H + 40) return;
+      const sel = s.id === S.from || s.id === S.to, label = z >= 3.5 || i === 0 || i === L.stations.length - 1 || sel || (z >= 1.8 ? s.km % 200 < 90 : s.km % 400 < 90);
+      const r = (sel ? 6 : 3.5) * Math.min(1.8, Math.sqrt(z));
+      h += `<g class="st" data-id="${s.id}"><circle cx="${x}" cy="${y}" r="${r + 6}" fill="transparent"/><circle cx="${x}" cy="${y}" r="${r}" fill="${sel ? '#fff' : L.color}" stroke="#0b0f15" stroke-width="1.5"/>${label ? `<text x="${x + r + 4}" y="${y - r - 2}" style="font-size:${fs}px">${s.zh}${z >= 5 ? ` <tspan style="fill:#6f7a86;font-size:${fs - 2}px">${s.name.replace(/ \(.+\)/, '')} · ${s.km} км</tspan>` : ''}</text>` : ''}</g>`;
+    });
+  }
+  if (ride) { const g = geoAt(ride.route, dist / 1000), [x, y] = P(g.lat, g.lon); h += `<circle cx="${x}" cy="${y}" r="9" fill="#d71920" stroke="#fff" stroke-width="3"><animate attributeName="r" values="8;12;8" dur="1.6s" repeatCount="indefinite"/></circle>`; }
+  h += `<text x="60" y="${H - 40}" style="font-size:13px;fill:#9aa3ad">滚轮/双指缩放，拖动平移 · 点击车站：第一次选出发站，第二次选到达站（同一条线） · 按 1 返回车厢</text>`;
+  svg.innerHTML = h;
+  $('#mapZ').textContent = `${z < 10 ? z.toFixed(1) : Math.round(z)}×`; $('#mapFollow').classList.toggle('on', MV.follow);
+  svg.querySelectorAll('.st').forEach(el => el.onclick = () => {
+    if (ride || MV.moved > 4) return; const s = ST[el.dataset.id];
+    if (MV.pickFrom || s.line.id !== S.line) { S.line = s.line.id; S.from = s.id; MV.pickFrom = false; } else { S.to = s.id; MV.pickFrom = true; }
+    save(); fillSelects(); drawMap(); refreshPreview();
+  });
+}
+function mapZoom(f, sx = innerWidth / 2, sy = innerHeight / 2) {
+  const W = innerWidth, H = innerHeight, z1 = clamp(MV.z * f, 1, 40), f2 = z1 / MV.z;
+  if (!MV.follow) { MV.cx += (sx - W / 2) / MV.z * (1 - 1 / f2); MV.cy += (sy - H / 2) / MV.z * (1 - 1 / f2); }
+  MV.z = z1; drawMap();
+}
+{
+  const svg = $('#mapSvg');
+  svg.addEventListener('wheel', e => { e.preventDefault(); mapZoom(Math.exp(-e.deltaY * (e.ctrlKey ? .012 : .0025)), e.clientX, e.clientY); }, { passive: false });
+  svg.addEventListener('gesturestart', e => { e.preventDefault(); MV.gs = 1; });
+  svg.addEventListener('gesturechange', e => { e.preventDefault(); mapZoom(e.scale / (MV.gs || 1), e.clientX, e.clientY); MV.gs = e.scale; });
+  svg.addEventListener('pointerdown', e => { MV.drag = { x: e.clientX, y: e.clientY }; MV.moved = 0; });
+  addEventListener('pointermove', e => { if (!MV.drag || !$('#map').classList.contains('on')) return; const dx = e.clientX - MV.drag.x, dy = e.clientY - MV.drag.y; MV.moved += Math.abs(dx) + Math.abs(dy); if (MV.moved < 4) return; MV.follow = false; MV.cx -= dx / MV.z; MV.cy -= dy / MV.z; MV.drag = { x: e.clientX, y: e.clientY }; drawMap(); });
+  addEventListener('pointerup', () => { MV.drag = null; setTimeout(() => MV.moved = 0, 0); });
+  $('#mapIn').onclick = () => mapZoom(1.6); $('#mapOut').onclick = () => mapZoom(1 / 1.6);
+  $('#mapFollow').onclick = () => { MV.follow = !MV.follow && !!ride; if (MV.follow && MV.z < 6) MV.z = 6; drawMap(); };
+  $('#mapAll').onclick = () => { MV.follow = false; MV.z = 1; MV.cx = innerWidth / 2; MV.cy = innerHeight / 2; drawMap(); };
+  setInterval(() => { if ($('#map').classList.contains('on') && ride) drawMap(); }, 2000);
+}
+
+// ---------------- Spotify (PKCE) ----------------
+const REDIR = location.origin + location.pathname;
+let lastTape = null, spPlaying = false;
+const rndStr = n => { const a = new Uint8Array(n); crypto.getRandomValues(a); return Array.from(a, x => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[x % 62]).join(''); };
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+async function spConnect() {
+  const id = $('#spI').value.trim(); if (!id) { msg('请先填 Client ID'); return; }
+  if (!crypto.subtle) { msg('需要用 http://127.0.0.1:端口 打开'); return; }
+  S.spClient = id; save(); const ver = rndStr(64); sessionStorage.setItem('sp_ver', ver);
+  const ch = b64u(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ver)));
+  location.href = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({ client_id: id, response_type: 'code', redirect_uri: REDIR, code_challenge_method: 'S256', code_challenge: ch, scope: 'user-read-currently-playing user-read-playback-state user-modify-playback-state' });
+}
+async function spToken(body) { const r = await fetch('https://accounts.spotify.com/api/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body) }); if (!r.ok) throw new Error('token'); const j = await r.json(); S.spTok = { a: j.access_token, r: j.refresh_token || (S.spTok && S.spTok.r), exp: Date.now() + j.expires_in * 1000 }; save(); }
+async function spApi(path, method = 'GET') { if (!S.spTok) return null; if (Date.now() > S.spTok.exp - 60000) { try { await spToken({ grant_type: 'refresh_token', refresh_token: S.spTok.r, client_id: S.spClient }); } catch (e) { S.spTok = null; save(); return null; } } return fetch('https://api.spotify.com/v1' + path, { method, headers: { Authorization: 'Bearer ' + S.spTok.a } }); }
+async function spPoll() { try { const r = await spApi('/me/player/currently-playing'); if (!r || r.status === 204) { setTape(null); return; } if (!r.ok) return; const j = await r.json(), it = j.item; if (!it) { setTape(null); return; } spPlaying = !!j.is_playing; setTape({ t: it.name, a: (it.artists || []).map(a => a.name).join(', '), img: it.album?.images?.at(-1)?.url || '' }); } catch (e) { } }
+function setTape(o) {
+  lastTape = o;
+  $('#dT').textContent = o ? o.t : (S.spTok ? '没有在播放' : '没有磁带'); $('#dA').textContent = o ? o.a : (S.spTok ? '打开 Spotify 播放音乐' : '点 ⚙ 连接 Spotify');
+  $('#dArt').style.backgroundImage = o && o.img ? `url(${o.img})` : ''; $('#deck').classList.toggle('play', !!(o && spPlaying));
+  if (interior && interior.cassette) { interior.cassette.setText(o ? o.t : '', o ? o.a : (S.spTok ? '没有在播放' : 'Spotify 未连接')); interior.cassette.playing = !!(o && spPlaying); }
+}
+async function spCtl(path, method) { const r = await spApi(path, method); if (r && r.status === 403) sub('', '需要 Spotify Premium 才能远程控制播放', 4); setTimeout(spPoll, 600); }
+$('#kPlay').onclick = () => spCtl(spPlaying ? '/me/player/pause' : '/me/player/play', 'PUT');
+$('#kNext').onclick = () => spCtl('/me/player/next', 'POST'); $('#kPrev').onclick = () => spCtl('/me/player/previous', 'POST');
+$('#kCfg').onclick = () => { $('#spR').value = REDIR; $('#spI').value = S.spClient || ''; $('#dlgSp').showModal(); };
+$('#spX').onclick = () => $('#dlgSp').close(); $('#spOn').onclick = spConnect; $('#spOff').onclick = () => { S.spTok = null; save(); setTape(null); $('#dlgSp').close(); };
+(async () => { const code = QP.get('code'); if (code && S.spClient) { try { await spToken({ grant_type: 'authorization_code', code, redirect_uri: REDIR, client_id: S.spClient, code_verifier: sessionStorage.getItem('sp_ver') }); } catch (e) { } history.replaceState(null, '', REDIR); } if (S.spTok) { spPoll(); setInterval(spPoll, 5000); } })();
+
+// ---------------- boot ----------------
+// start-up timing (ms since page start), kept in window.__bootT; ?perf sends it to the local server log
+const BT = window.__bootT = Object.assign(window.__bootT || {}, { mainStart: Math.round(performance.now()) });
+const paint = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));        // let the loading text show
+const stageMsg = t => { const m = document.getElementById('lmsg'); if (m) m.textContent = t; };
+async function boot() {
+  BT.boot = Math.round(performance.now());
+  stageMsg('① 正在铺设铁轨（生成沿途风景）…'); await paint();
+  world = new World(scene, renderer); BT.world = Math.round(performance.now());
+  stageMsg('② 正在布置车厢…'); await paint();
+  fillSelects(); refreshPreview(); setView('cabin'); BT.preview = Math.round(performance.now());
+  stageMsg('③ 正在准备画面（第一次会久一点）…'); await paint();
+  try { resumeRide(); } catch (e) { console.error(e); S.cur = null; save(); ride = null; stage = 'idle'; }
+  BT.resume = Math.round(performance.now());
+  requestAnimationFrame(t => { last = t; requestAnimationFrame(t2 => { frame(t2); BT.firstFrame = Math.round(performance.now()); requestAnimationFrame(() => { BT.secondFrame = Math.round(performance.now()); if (QP.has('perf')) fetch('/__perf?' + new URLSearchParams(Object.entries(BT).map(([k, v]) => [k, String(v)]))).catch(() => {}); }); }); });
+  setTimeout(() => { $('#loading').style.opacity = 0; setTimeout(() => $('#loading').remove(), 900); }, 400);
+}
+setTimeout(boot, 50);
+
+// debug hooks
+window.__rzd = { getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
