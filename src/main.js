@@ -255,7 +255,8 @@ const easeIO = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 // ---------------- mouse lock: while riding, the cursor is hidden and the mouse turns the head; Esc frees it ----------------
 // In the Mac app the shell does it natively (hides the cursor, detaches it, sends raw deltas back); in a browser it is the Pointer Lock API.
 const NATIVE_MOUSE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mouse);
-const ml = { on: false, want: true };
+const ml = { on: false, want: true, gesture: false, failed: false, told: false };
+let lastPT = 'mouse';                                   // what the last touch on the scene was made with: mouse / touch / pen
 function mlAllowed() { return !!ride && (stage === 'riding' || stage === 'arrived') && view === 'cabin' && !scn && !document.querySelector('dialog[open]') && !$('#map').classList.contains('on'); }
 function lookDelta(dx, dy) {
   if (plat) { plat.yaw -= dx * .0032; plat.pitch = clamp(plat.pitch - dy * .0028, -1.1, .9); return; }
@@ -266,8 +267,16 @@ function lockMouse() {
   if (ml.on || !mlAllowed()) return;
   ml.want = true;
   if (NATIVE_MOUSE) { window.webkit.messageHandlers.mouse.postMessage({ lock: true }); setLocked(true); }
-  else { try { const r = canvas.requestPointerLock && canvas.requestPointerLock(); r && r.catch && r.catch(() => {}); } catch (e) {} }
+  else if (canvas.requestPointerLock) {
+    // a browser only grants this inside a click; a refusal (iPad Safari in a split-screen window, a sandboxed frame…) falls back to drag-to-look
+    try { const r = canvas.requestPointerLock(); r && r.catch && r.catch(() => lockRefused()); } catch (e) { lockRefused(); }
+  } else lockRefused();
 }
+function lockRefused() {
+  if (!ml.gesture) return; ml.gesture = false; ml.failed = true; lockHint();
+  if (!ml.told) { ml.told = true; sub('', navigator.maxTouchPoints > 0 ? '这个窗口不能隐藏鼠标（iPad 上要让 Safari 占满全屏，或从主屏幕图标打开）——按住画面拖动也能转头' : '浏览器没有让隐藏鼠标——按住画面拖动也能转头', 6); }
+}
+document.addEventListener('pointerlockerror', lockRefused);
 function unlockMouse(keepWant) {
   if (!keepWant) ml.want = false;
   if (!ml.on) return;
@@ -275,8 +284,13 @@ function unlockMouse(keepWant) {
   else if (document.pointerLockElement) document.exitPointerLock();
 }
 function setLocked(on) { ml.on = on; document.body.classList.toggle('mlock', on); lockHint(); }
-function lockHint() { const h = $('#lockHint'); if (h) h.classList.toggle('on', !ml.on && mlAllowed()); }
-document.addEventListener('pointerlockchange', () => { const on = document.pointerLockElement === canvas; if (!on && ml.on && !ml.keep) ml.want = false; ml.keep = false; setLocked(on); });
+function lockHint() {
+  const h = $('#lockHint'); if (!h) return;
+  const t = lastPT !== 'mouse' ? '' : ml.failed ? '按住画面拖动转头 · 滚轮缩放' : NATIVE_MOUSE || canvas.requestPointerLock ? '点击画面锁定视角 · 鼠标直接转头 · Esc 或 ` 键释放鼠标' : '';
+  if (h.dataset.t !== t) { h.dataset.t = t; h.textContent = t; }
+  h.classList.toggle('on', !!t && !ml.on && mlAllowed());
+}
+document.addEventListener('pointerlockchange', () => { const on = document.pointerLockElement === canvas; if (on) { ml.gesture = false; ml.failed = false; } if (!on && ml.on && !ml.keep) ml.want = false; ml.keep = false; setLocked(on); });
 window.__mouseDelta = (dx, dy) => { if (ml.on) lookDelta(dx, dy); };
 window.__mouseUnlocked = () => { if (ml.on) { ml.want = false; setLocked(false); } };   // Esc / window lost focus, from the Mac shell
 // Esc frees the mouse; ` (top-left, where iPad keyboards without Esc have it) does too
@@ -288,20 +302,62 @@ function mlTick() {
 }
 
 // input
-canvas.addEventListener('pointerdown', e => { if (ml.on) return; if (mlAllowed()) { sound.init(); lockMouse(); return; } look.drag = { x: e.clientX, y: e.clientY }; look.autoOrbit = false; sound.init(); canvas.setPointerCapture(e.pointerId); });
+const fingers = new Map();                               // touches on the scene: id → last position
+let pinch = null;
+function dragLook(dx, dy, k = 1) {
+  if (plat) { plat.yaw -= dx * .0045 * k; plat.pitch = clamp(plat.pitch - dy * .0035 * k, -1.1, .9); }
+  else if (view === 'cabin' && walk) { walk.yaw -= dx * .0045 * k; walk.pitch = clamp(walk.pitch - dy * .0035 * k, -1.1, .9); walk.turnTo = undefined; }
+  else if (view === 'cabin') { look.yaw = clamp(look.yaw - dx * .004 * k, -2.4, 2.0); look.pitch = clamp(look.pitch - dy * .003 * k, -.9, .7); }
+  else { look.orbitAz -= dx * .005 * k; look.orbitEl = clamp(look.orbitEl + dy * .004 * k, .02, 1.3); }
+}
+function zoomBy(f) { if (view === 'cabin') look.fov = clamp(look.fov * f, 30, 80); else look.orbitR = clamp(look.orbitR * f, 8, 140); }
+canvas.addEventListener('pointerdown', e => {
+  sound.init(); lastPT = e.pointerType || 'mouse'; lockHint();
+  if (ml.on) return;
+  look.autoOrbit = false;
+  try { canvas.setPointerCapture(e.pointerId); } catch (er) {}
+  if (lastPT === 'mouse') {
+    if (mlAllowed()) { ml.gesture = true; lockMouse(); }                 // if the lock is refused, this same press still drags the view
+    look.drag = { x: e.clientX, y: e.clientY };
+    return;
+  }
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (fingers.size === 2) { const [a, b] = [...fingers.values()]; pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1 }; }
+});
 canvas.addEventListener('pointermove', e => {
   if (ml.on && !NATIVE_MOUSE) { lookDelta(e.movementX || 0, e.movementY || 0); return; }
+  if (fingers.has(e.pointerId)) {
+    const f = fingers.get(e.pointerId), dx = e.clientX - f.x, dy = e.clientY - f.y; f.x = e.clientX; f.y = e.clientY;
+    if (fingers.size >= 2) { const [a, b] = [...fingers.values()], d = Math.hypot(a.x - b.x, a.y - b.y) || 1; if (pinch) zoomBy(pinch.d / d); pinch = { d }; }
+    else if (!pinch) dragLook(dx, dy, 1.15);
+    return;
+  }
   if (!look.drag) return; const dx = e.clientX - look.drag.x, dy = e.clientY - look.drag.y; look.drag = { x: e.clientX, y: e.clientY };
-  if (plat) { plat.yaw -= dx * .0045; plat.pitch = clamp(plat.pitch - dy * .0035, -1.1, .9); }
-  else if (view === 'cabin' && walk) { walk.yaw -= dx * .0045; walk.pitch = clamp(walk.pitch - dy * .0035, -1.1, .9); walk.turnTo = undefined; }
-  else if (view === 'cabin') { look.yaw = clamp(look.yaw - dx * .004, -2.4, 2.0); look.pitch = clamp(look.pitch - dy * .003, -.9, .7); }
-  else { look.orbitAz -= dx * .005; look.orbitEl = clamp(look.orbitEl + dy * .004, .02, 1.3); }
+  dragLook(dx, dy);
 });
-addEventListener('pointerup', () => look.drag = false);
+const fingerUp = e => { fingers.delete(e.pointerId); if (!fingers.size) pinch = null; };   // after a pinch, the last finger doesn't turn the view until lifted
+addEventListener('pointerup', e => { look.drag = false; fingerUp(e); });
+addEventListener('pointercancel', e => { look.drag = false; fingerUp(e); });
 canvas.addEventListener('wheel', e => { if (view === 'cabin') look.fov = clamp(look.fov + e.deltaY * .03, 30, 80); else look.orbitR = clamp(look.orbitR + e.deltaY * .03, 8, 140); }, { passive: true });
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight); });
 let blindT = 0;
-addEventListener('keydown', e => { if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return; if (e.key === 'k' || e.key === 'K') { blindT = blindT > .5 ? 0 : 1; sound.init(); sound.blind && sound.blind(); } if (e.key === 't' || e.key === 'T') { sound.init(); if (!walk) drinkTea(); } if (e.key === 'e' || e.key === 'E') { sound.init(); if (plat) { if (plat.near) boardAgain(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); } if (e.key === 'Shift' && !e.repeat) { sound.init(); if (plat) sub('', plat.near ? '按 E 回到车上' : '你在站台上——走回车门口按 E 上车', 2.5); else toggleWalk(); } if (e.key === 'p' || e.key === 'P') openPlanner(); if (e.key === 'c' || e.key === 'C') { sound.init(); collectMeal(); } if (e.key === 'm' || e.key === 'M') { sound.init(); orderMeal(); } if (e.key === 'z' || e.key === 'Z') { sound.init(); toggleSleep(); } if (e.key === '1') setView('cabin'); if (e.key === '2') setView('outside'); if (e.key === '3') setView('map'); });
+function act(k) {
+  sound.init();
+  if (k === 'k') { blindT = blindT > .5 ? 0 : 1; sound.blind && sound.blind(); }
+  else if (k === 't') { if (!walk) drinkTea(); }
+  else if (k === 'e') { if (plat) { if (plat.near) boardAgain(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
+  else if (k === 'shift') { if (plat) sub('', plat.near ? '按 E 回到车上' : '你在站台上——走回车门口按 E 上车', 2.5); else toggleWalk(); }
+  else if (k === 'p') openPlanner();
+  else if (k === 'c') collectMeal();
+  else if (k === 'm') orderMeal();
+  else if (k === 'z') toggleSleep();
+}
+addEventListener('keydown', e => {
+  if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return;
+  const k = e.key === 'Shift' ? (e.repeat ? '' : 'shift') : (e.key || '').toLowerCase();
+  if (k === 'shift' || (k.length === 1 && 'ktepcmz'.includes(k))) act(k);
+  if (e.key === '1') setView('cabin'); if (e.key === '2') setView('outside'); if (e.key === '3') setView('map');
+});
 
 function setView(v) {
   if (v === 'map') { $('#map').classList.add('on'); drawMap(); } else $('#map').classList.remove('on');
@@ -360,7 +416,7 @@ function boardingScene(route) {
 }
 function departure() {
   stage = 'riding'; ride.t = 0; rideT = 0; fade(false); setView('cabin');
-  ml.want = true; setTimeout(lockMouse, 400);
+  ml.want = true; if (NATIVE_MOUSE) setTimeout(lockMouse, 400);
   const r = ride.route, nm = r.day ? r.train : `фирменный поезд «${TRAIN_NAME[r.line.id] || 'Россия'}»`;
   const next = r.pts[1] ? r.pts.find((p, i) => i > 0 && (p.stop || i === r.pts.length - 1)).st : r.b;
   setTimeout(() => announce(`Уважаемые пассажиры! ${nm} сообщением ${r.a.name.replace(/ \(.+\)/, '')} — ${r.b.name.replace(/ \(.+\)/, '')} отправляется. Следующая остановка — ${next.name.replace(/ \(.+\)/, '')}. Желаем приятной поездки!`, `列车即将出发：${r.a.zh} → ${r.b.zh}，下一站 ${next.zh}。祝您旅途愉快！`), 600);
@@ -654,8 +710,8 @@ function nextBite(e, pause) {
 
 // ---------------- leaving the seat (Shift): walk the corridor, the vestibule doors, the vending machine, the boiler ----------------
 let walk = null, doorsOpenK = 0;
-const keys = {};
-addEventListener('keydown', e => { if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; keys[e.code] = true; if ((walk || plat) && /^(Arrow|Key[WASD])/.test(e.code)) { walk.goal = null; e.preventDefault(); } });
+const keys = {}, pad = { x: 0, y: 0, on: false };        // pad: the on-screen stick, -1…1
+addEventListener('keydown', e => { if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; keys[e.code] = true; if ((walk || plat) && /^(Arrow|Key[WASD])/.test(e.code)) { if (walk) walk.goal = null; e.preventDefault(); } });
 addEventListener('keyup', e => { keys[e.code] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 const EYE_H = 1.62, WALK_V = 1.25;
@@ -738,6 +794,54 @@ function walkUse() {
   else if (n === 'seat') sitDown();
   else if (n === 'door' && canStepOut()) stepOut();
   else if (n === 'door') sub(doorsOpenK > .3 ? 'Стоянка поезда.' : 'Выход на остановках.', doorsOpenK > .3 ? '车门开着，这是停站时间——别走远，马上要开车了' : '车门锁着，停站时乘务员才会开门', 3.5);
+}
+// ---- touch: buttons for every key action, and a stick to walk with (shown on touch screens; hidden while the mouse is locked) ----
+const TOUCH = navigator.maxTouchPoints > 0;
+const TB = {
+  m: ['🍽', '点餐', 'M'], t: ['🍵', '喝茶', 'T'], c: ['🧺', '收餐具', 'C'], shift: ['🚶', '起身走走', '⇧'], z: ['😴', '睡觉', 'Z'],
+};
+function touchCtx() {
+  if (!(TOUCH || lastPT !== 'mouse') || ml.on) return '';
+  if (!ride || !(stage === 'riding' || stage === 'arrived') || view !== 'cabin' || document.querySelector('dialog[open]') || $('#map').classList.contains('on')) return '';
+  if (scn && (scn.cam || !scn.inside)) return '';
+  if (plat) return 'plat|' + (plat.near ? 1 : 0);
+  if (walk) return walk.k >= 1 && walk.dir > 0 ? 'walk|' + (walk.hintS || '') : '';
+  if (ride.sleep) return 'sleep';
+  return 'seat|' + (eating ? 1 : 0) + (blindT > .5 ? 1 : 0) + (foods.some(f => f.eat.left() > 0) ? 1 : 0);
+}
+const tBtn = (k, i, zh, key, cls = '') => `<button data-k="${k}" class="${cls}"><i>${i}</i><span>${zh}</span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
+let tSig = null;
+function touchTick() {
+  const c = touchCtx();
+  if (c === tSig) return; tSig = c;
+  const dock = $('#tDock'), [kind, arg = ''] = c.split('|');
+  let html = '';
+  if (kind === 'seat') {
+    html = (arg[2] === '1' || arg[0] === '1' ? tBtn('e', arg[0] === '1' ? '✋' : '🥢', arg[0] === '1' ? '放下' : '吃', 'E') : '')
+      + ['m', 't', 'c', 'shift'].map(k => tBtn(k, ...TB[k])).join('')
+      + tBtn('k', '🪟', arg[1] === '1' ? '拉开窗帘' : '拉上窗帘', 'K') + tBtn('z', ...TB.z);
+  } else if (kind === 'sleep') html = tBtn('z', '☀️', '起床', 'Z', 'big');
+  else if (kind === 'walk') html = (arg ? tBtn('e', '👆', arg.replace(/^E( \/ Shift)? /, ''), 'E', 'big') : '') + tBtn('shift', '🪑', '回座位', '⇧');
+  else if (kind === 'plat') html = arg === '1' ? tBtn('e', '🚪', '回到车上', 'E', 'big') : '';
+  dock.innerHTML = html; dock.classList.toggle('on', !!html);
+  dock.querySelectorAll('button').forEach(b => b.onclick = () => act(b.dataset.k));
+  const stick = kind === 'walk' || kind === 'plat';
+  $('#tPad').classList.toggle('on', stick); if (!stick) padReset();
+}
+function padReset() { pad.x = pad.y = 0; pad.on = false; pad.id = null; $('#tKnob').style.transform = ''; }
+{
+  const P = $('#tPad'), R = 50;
+  const moveTo = e => {
+    const b = P.getBoundingClientRect(); let dx = e.clientX - (b.left + b.width / 2), dy = e.clientY - (b.top + b.height / 2);
+    const d = Math.hypot(dx, dy); if (d > R) { dx *= R / d; dy *= R / d; }
+    $('#tKnob').style.transform = `translate(${dx}px,${dy}px)`;
+    const k = Math.min(1, d / R), dead = .14, g = k < dead ? 0 : (k - dead) / (1 - dead);
+    pad.x = d ? dx / Math.max(d, 1e-6) * g : 0; pad.y = d ? dy / Math.max(d, 1e-6) * g : 0;
+  };
+  P.addEventListener('pointerdown', e => { e.preventDefault(); sound.init(); pad.on = true; pad.id = e.pointerId; try { P.setPointerCapture(e.pointerId); } catch (er) {} if (walk) walk.goal = null; moveTo(e); });
+  P.addEventListener('pointermove', e => { if (pad.on && e.pointerId === pad.id) moveTo(e); });
+  const up = e => { if (e.pointerId === pad.id) padReset(); };
+  P.addEventListener('pointerup', up); P.addEventListener('pointercancel', up); P.addEventListener('lostpointercapture', up);
 }
 // ---- vending machine ----
 function openVending() {
@@ -824,7 +928,8 @@ function walkTick(dt) {
   }
   if (W.k < 1 || W.dir < 0) return;
   // movement: keys or auto-walk along the route
-  let fx = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0), sx = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+  let fx = clamp((keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - pad.y, -1, 1), sx = clamp((keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + pad.x, -1, 1);
+  if (pad.on && W.goal) W.goal = null;
   const fwd = _fw.set(-Math.sin(W.yaw), 0, -Math.cos(W.yaw)), right = _v3.set(Math.cos(W.yaw), 0, -Math.sin(W.yaw));
   let vx = (fwd.x * fx + right.x * sx) * WALK_V, vz = (fwd.z * fx + right.z * sx) * WALK_V;
   if (W.goal && !W.busy) {
@@ -1119,7 +1224,7 @@ function resumeRide() {
   } else {
     if (c.sleep && (c.nap ? absMin() < c.napUntil : night(nowMin))) { ride.napUntil = c.napUntil; setSleep(true, c.nap ? 'nap' : 'key'); }
     sub('С возвращением!', gap > 90 ? `欢迎回来。你离开了 ${away}，火车一直在开` + (got ? `，期间完成 ${got} 个番茄 +${Math.round(S.focus / 25 * 10 * car.mult * PTS_X * got * 10) / 10}★` : '') : '欢迎回来，继续这趟车', 7);
-    ml.want = true; setTimeout(lockMouse, 400);
+    ml.want = true; if (NATIVE_MOUSE) setTimeout(lockMouse, 400);
   }
   rideSavedAt = performance.now();
   return true;
@@ -1228,7 +1333,7 @@ function platTick(dt) {
   $('#platT').textContent = left > 90 ? `停站还有 ${Math.round(left / 60)} 分钟` : `${left} 秒后发车`;
   if (left <= 30 && !plat.warned) { plat.warned = true; sub('Поезд скоро отправится!', '还有 30 秒发车，快回车上！', 4); }
   // walk on the platform
-  const f = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0), sd = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+  const f = clamp((keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - pad.y, -1, 1), sd = clamp((keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + pad.x, -1, 1);
   const fx = -Math.sin(plat.yaw), fz = -Math.cos(plat.yaw), rx = Math.cos(plat.yaw), rz = -Math.sin(plat.yaw);
   const tx = (fx * f + rx * sd) * 1.35, tz = (fz * f + rz * sd) * 1.35;
   plat.vel.x += (tx - plat.vel.x) * Math.min(1, dt * 8); plat.vel.z += (tz - plat.vel.z) * Math.min(1, dt * 8);
@@ -1423,7 +1528,7 @@ function step(now) {
   const raw = Math.max(0, (now - last) / 1000), dt = Math.min(.1, raw); last = now; NOW += dt;
   try {
     // the ride runs on real elapsed time (not capped frame time), so a throttled / hidden window never loses minutes
-    sceneTick(Math.min(raw, 2)); mlTick();
+    sceneTick(Math.min(raw, 2)); mlTick(); touchTick();
     if (ride && (stage === 'riding')) rideTick(raw);
     if (stage === 'boarding' || stage === 'idle' || stage === 'arrived') { if (stage !== 'arrived') speed = 0; }
     freightTick(dt); aisleTick(dt); readTick();

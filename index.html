@@ -137,6 +137,19 @@ select:disabled{opacity:1;color:#fff;background:#ffffff0d;cursor:default}
 #platUI.on~#cross{display:block}
 body.mlock #cross{display:block}
 body.mlock,body.mlock canvas{cursor:none}
+/* touch: the scene takes every finger (no page scroll / zoom / text callouts); on-screen buttons and a walking stick */
+canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+#tDock{position:fixed;right:max(18px,env(safe-area-inset-right));top:50%;transform:translateY(-50%);display:none;flex-direction:column;gap:8px;z-index:7}
+#tDock.on{display:flex}
+#tDock button{width:66px;padding:8px 0 6px;border-radius:16px;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11.5px;line-height:1.2;background:rgba(14,18,24,.62);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid #ffffff26;color:#e9edf1;touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+#tDock button:active{background:rgba(215,25,32,.55)}
+#tDock button i{font-style:normal;font-size:22px;line-height:1.1}
+#tDock button kbd{font:9.5px ui-monospace,Menlo,monospace;color:#ffffff66}
+#tDock button.big{width:auto;min-width:66px;max-width:150px;padding:10px 12px;font-size:12.5px;border-color:#ffd88a80}
+#tPad{position:fixed;left:max(34px,env(safe-area-inset-left));bottom:84px;width:136px;height:136px;border-radius:50%;background:rgba(14,18,24,.42);border:1px solid #ffffff30;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);display:none;z-index:7;touch-action:none;-webkit-user-select:none;user-select:none}
+#tPad.on{display:block}
+#tPad:after{content:"走";position:absolute;left:50%;top:-20px;transform:translateX(-50%);font-size:11px;color:#ffffff80}
+#tKnob{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px;border-radius:50%;background:#ffffff3a;border:1px solid #ffffff80;pointer-events:none}
 #lockHint{position:fixed;left:50%;bottom:8px;transform:translateX(-50%);padding:6px 14px;border-radius:999px;background:#0009;color:#fffc;font-size:12.5px;backdrop-filter:blur(8px);opacity:0;transition:opacity .4s;pointer-events:none;z-index:6;white-space:nowrap}
 #lockHint.on{opacity:1}
 #planToast{position:fixed;right:18px;top:76px;width:330px;padding:14px 16px;z-index:7;transform:translateX(120%);transition:transform .45s cubic-bezier(.2,.8,.2,1);font-size:13px;line-height:1.5}
@@ -168,6 +181,8 @@ body.mlock,body.mlock canvas{cursor:none}
 <div id="cross"></div>
 <div id="lockHint">点击画面锁定视角 · 鼠标直接转头 · Esc 或 ` 键释放鼠标</div>
 <div id="walkHint"></div>
+<div id="tDock"></div>
+<div id="tPad"><div id="tKnob"></div></div>
 <div id="planToast" class="glass"><div id="ptT"></div><div class="btns"><button id="ptN">没完成</button><button class="primary" id="ptY">完成了 ✅</button></div></div>
 
 <div id="views" class="glass">
@@ -205,7 +220,7 @@ body.mlock,body.mlock canvas{cursor:none}
   <div class="staff" id="staffList"></div>
   <h2>乘车记录</h2>
   <div class="hist" id="hist"></div>
-  <div class="kbd">拖动画面转头看 · 滚轮缩放 · <b>1</b><b>2</b><b>3</b> 切换视角 · <b>K</b> 窗帘 · <b>T</b> 喝茶 · <b>E</b> 吃饭/使用 · <b>M</b> 点餐 · <b>C</b> 收餐 · <b>Z</b> 睡觉/起床 · <b>Shift</b> 起身走动（WASD） · <b>P</b> 旅途日程</div>
+  <div class="kbd">拖动画面转头看 · 滚轮缩放 · <b>1</b><b>2</b><b>3</b> 切换视角 · <b>K</b> 窗帘 · <b>T</b> 喝茶 · <b>E</b> 吃饭/使用 · <b>M</b> 点餐 · <b>C</b> 收餐 · <b>Z</b> 睡觉/起床 · <b>Shift</b> 起身走动（WASD） · <b>P</b> 旅途日程<br>触屏：拖动画面转头 · 两指缩放 · 右侧按钮吃喝/起身 · 左下摇杆走路</div>
 </aside>
 <button id="toggle" class="glass">☰ 行程</button>
 
