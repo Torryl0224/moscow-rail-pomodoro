@@ -542,6 +542,17 @@ export class World {
     // island platform between our track and the shifted neighbour track
     const plat = new THREE.Mesh(new THREE.BoxGeometry(Lp, 1.1, 5.9), this.mats.platform); plat.position.set(0, .55 - .2, -4.7); plat.receiveShadow = true; plat.castShadow = true; grp.add(plat);
     for (const z of [-1.8, -7.6]) { const edge = new THREE.Mesh(new THREE.BoxGeometry(Lp, .02, .25), this.mats.yellow); edge.position.set(0, .91, z + (z > -4 ? -.1 : .1)); grp.add(edge); }
+    // the far track behind the island platform: its rails, and the turnouts where it swings out from the through line (trains on it follow farZ in main.js)
+    {
+      const hx = e.x1 - e.x, RL = 110, ang = Math.atan2(5.3, RL), len = Math.hypot(RL, 5.3);
+      const rail = (L, x, z, ry) => { const r = new THREE.Mesh(new THREE.BoxGeometry(L, .15, .07), this.railMat); r.position.set(x, -.11, z); r.rotation.y = ry; r.receiveShadow = true; grp.add(r); const h = new THREE.Mesh(new THREE.BoxGeometry(L, .006, .075), this.railHead); h.position.set(x, -.03, z); h.rotation.y = ry; grp.add(h); };
+      for (const dz of [-.76, .76]) rail(hx * 2, 0, -9.4 + dz, 0);
+      for (const sx of [-1, 1]) {
+        const cx = sx * (hx + RL / 2), cz = (-9.4 - 4.1) / 2, ry = -sx * ang;
+        for (const dz of [-.76, .76]) rail(len, cx + Math.sin(ry) * dz * 0, cz + dz / Math.cos(ang), ry);
+        const bed = new THREE.Mesh(new THREE.BoxGeometry(len, .03, 2.9), this.mats.bed); bed.position.set(cx, -.2, cz); bed.rotation.y = ry; bed.receiveShadow = true; grp.add(bed);
+      }
+    }
     // right side low platform
     const pr = new THREE.Mesh(new THREE.BoxGeometry(Lp * .7, .4, 4), this.mats.platform); pr.position.set(0, -.25, 4.4); pr.receiveShadow = true; grp.add(pr);
     // canopy on the island

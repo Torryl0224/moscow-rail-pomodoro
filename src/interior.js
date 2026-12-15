@@ -268,9 +268,7 @@ export function buildInterior(cls, opt = {}) {
     const disp = infoDisplay(); dyn.push(disp);
     for (const dx of [3.4, -3.2]) { rbox(g, .1, .2, 1.1, .02, std({ color: '#222', roughness: .4 }), dx, 2.18, 0); add(g, new THREE.PlaneGeometry(1.0, .13), disp.mat, dx - .052, 2.18, 0, { ry: -Math.PI / 2, cast: false }); }
     api.display = disp;
-    // end wall door (glass) at X1
-    rbox(g, .05, 1.95, .9, .02, std({ color: '#c6ccd2', metalness: .6, roughness: .3 }), X1 - .04, .98, 0);
-    add(g, new THREE.PlaneGeometry(.6, 1.1), std({ color: '#7e98a8', roughness: .05, metalness: .2, transparent: true, opacity: .5 }), X1 - .07, 1.3, 0, { ry: -Math.PI / 2, cast: false });
+    // (the end door at X1 is the swinging gangway door, built with the other end walls)
     eye = new THREE.Vector3(-.1, 1.2, zL - .25); table = new THREE.Vector3(.65, .755, zL - .12);
     doorStand = new THREE.Vector3(.8, 0, -.05); doorFace = -Math.PI / 2 - .3; baseYaw = .32; doorYaw = -1.2;
     corridor = { z: 0, x0: X1 - 1, x1: X0 + 1 };
@@ -393,9 +391,10 @@ export function buildInterior(cls, opt = {}) {
   }
 
   buildVestibule(g, X0, corridor.z, P, lamps, api);
-  endDoor(g, X1, corridor.z, P, 1);
-  api.X0 = X0; api.X1 = X1;
-  api.gang = { front: { x: api.vest.xa + .5, z: .35 }, back: { x: X1 - .42, z: corridor.z } };
+  const fd = endDoor(g, X1, corridor.z, P, 1, true);
+  api.X0 = X0; api.X1 = X1; api.rearX = api.vest.xa; api.frontZ = corridor.z;
+  api.endDoors = { front: fd, rear: { leaf: api.vest.gd, closed: api.vest.gd.rotation.y, x: api.vest.xa, z: 0, k: 0 } };
+  api.gang = { front: { x: api.vest.xa + .5, z: 0 }, back: { x: X1 - .42, z: corridor.z } };
 
   // ---------- my table props ----------
   // explicit layout per class so nothing intersects: laptop in front of me, tea at my right hand,
@@ -484,16 +483,29 @@ function carEnd(g, X1, z, P) {
   void sched;
 }
 // an end wall with a gangway door (closed; you go through it to the next car)
-export function endDoor(g, x, cz, P, dir = 1) {
+export const GW = 1.0;            // length of the rubber-bellows gangway between two cars
+export function endDoor(g, x, cz, P, dir = 1, bellows = false) {
   const DW = .74, DH = 1.98, zl = cz - DW / 2, zr = cz + DW / 2, paint = P.wall;
   box(g, .06, 2.5, zl + HW, paint, x, 1.25, (zl - HW) / 2); box(g, .06, 2.5, HW - zr, paint, x, 1.25, (zr + HW) / 2); box(g, .06, 2.5 - DH, DW, paint, x, (2.5 + DH) / 2, cz);
   for (const z of [zl, zr]) box(g, .09, DH, .03, P.trimMat || std({ color: '#999', metalness: .8, roughness: .3 }), x, DH / 2, z, { cast: false });
   const glass = std({ color: '#a9bcc8', roughness: .04, metalness: .1, transparent: true, opacity: .16, depthWrite: false });
   const leaf = doorPanel(DW - .02, DH - .02, [.12, 1.0, DW - .14, 1.78], std({ color: '#c7c2b4', roughness: .45 }), glass, 1);
   leaf.rotation.y = -dir * Math.PI / 2; leaf.position.set(x - dir * .02, .01, dir > 0 ? zl + .01 : zr - .01); g.add(leaf);
-  // dark rubber bellows seen through the door's window
-  box(g, .02, 2.1, 1.2, std({ color: '#151515', roughness: .9 }), x + dir * .6, 1.05, cz, { cast: false });
-  return leaf;
+  // the gangway to the next car (drawn by the car whose front end it is): a rubber bellows tunnel, steel bridge plates, a dim lamp
+  if (bellows) {
+    const z0 = Math.min(-.45, cz - .45), z1 = Math.max(.45, cz + .45), zc = (z0 + z1) / 2, w = z1 - z0, xc = x + GW / 2;
+    const belM = signMat(256, 256, (c, W, H) => { c.fillStyle = '#1b1b1c'; c.fillRect(0, 0, W, H); for (let i = 0; i < W; i += 26) { const gr = c.createLinearGradient(i, 0, i + 26, 0); gr.addColorStop(0, '#2c2c2e'); gr.addColorStop(.5, '#0f0f10'); gr.addColorStop(1, '#2c2c2e'); c.fillStyle = gr; c.fillRect(i, 0, 26, H); } });
+    belM.roughness = .85; belM.emissive = new THREE.Color('#3a342c'); belM.emissiveMap = belM.map; belM.emissiveIntensity = .55;   // a dim lamp in there: never pitch black
+    for (const zz of [z0 - .03, z1 + .03]) add(g, new THREE.PlaneGeometry(GW, 2.2), belM, xc, 1.1, zz, { ry: zz < zc ? 0 : Math.PI, cast: false });
+    add(g, new THREE.PlaneGeometry(GW, w + .06), belM, xc, 2.2, zc, { rx: Math.PI / 2, cast: false });
+    const plate = std({ color: '#5d6064', metalness: .7, roughness: .45 });
+    box(g, GW * .62, .025, w - .1, plate, x + GW * .3, .012, zc, { cast: false }); box(g, GW * .5, .02, w - .14, plate, x + GW * .72, .03, zc, { cast: false });
+    box(g, GW + .1, .03, w + .1, std({ color: '#0c0c0c', roughness: 1 }), xc, -.02, zc, { cast: false });
+    for (let i = 1; i < 5; i++) for (const zz of [z0, z1]) box(g, .025, 2.18, .035, std({ color: '#242426', roughness: .8 }), x + i * GW / 5, 1.09, zz, { cast: false });
+    const lamp = add(g, new THREE.BoxGeometry(.22, .03, .1), std({ color: '#fff', emissive: '#ffe2b0', emissiveIntensity: .7 }), xc, 2.17, zc, { cast: false }); void lamp;
+  }
+  const closed = leaf.rotation.y;
+  return { leaf, closed, x, z: cz, k: 0 };
 }
 function titan(g, x, z, P, ry = 0, sc = 1) {
   // samovar-style boiler with a chrome tap (its tap points along local −x)
@@ -607,8 +619,7 @@ function buildVestibule(g, X0, cz, P, lamps, api) {
   box(g, .06, H, HW - gw / 2, paint, xa, H / 2, -(HW + gw / 2) / 2); box(g, .06, H, HW - gw / 2, paint, xa, H / 2, (HW + gw / 2) / 2); box(g, .06, H - 1.98, gw, paint, xa, (H + 1.98) / 2, 0);
   const gd = doorPanel(gw - .02, 1.97, [.14, 1.0, gw - .16, 1.78], std({ color: '#c7c2b4', roughness: .45 }), glass, -1); gd.rotation.y = Math.PI / 2; gd.position.set(xa + .03, .005, gw / 2 - .01); g.add(gd);
   const bel = signMat(128, 256, (x, w, h) => { x.fillStyle = '#141414'; x.fillRect(0, 0, w, h); for (let y = 0; y < h; y += 16) { x.fillStyle = '#262626'; x.fillRect(0, y, w, 7); } });
-  box(g, .02, 2.2, 1.3, bel, xa - .7, 1.1, 0, { cast: false }); box(g, .7, .02, 1.3, dark, xa - .35, 2.2, 0, { cast: false }); box(g, .7, .02, 1.3, std({ color: '#3b3d40', metalness: .5, roughness: .6 }), xa - .35, 0, 0, { cast: false });
-  for (const sd of [-1, 1]) box(g, .7, 2.2, .02, bel, xa - .35, 1.1, sd * .65, { cast: false });
+  void bel; if (false) box(g, .02, 2.2, 1.3, bel, xa - .7, 1.1, 0, { cast: false }); box(g, .7, .02, 1.3, dark, xa - .35, 2.2, 0, { cast: false }); box(g, .7, .02, 1.3, std({ color: '#3b3d40', metalness: .5, roughness: .6 }), xa - .35, 0, 0, { cast: false });
   // emergency brake handle (стоп-кран) with its sign, rubbish bin, notice frame
   const red = std({ color: '#c81e1e', roughness: .35 });
   box(g, .05, .08, .2, std({ color: '#555', metalness: .6, roughness: .4 }), xa + .05, 1.9, .95); rbox(g, .04, .05, .2, .02, red, xa + .08, 1.84, .95);
@@ -617,7 +628,7 @@ function buildVestibule(g, X0, cz, P, lamps, api) {
   add(g, new THREE.PlaneGeometry(.3, .2), signMat(256, 170, (x, w, h) => { x.fillStyle = '#f4f1e8'; x.fillRect(0, 0, w, h); x.fillStyle = '#d71920'; x.fillRect(0, 0, w, 26); x.fillStyle = '#fff'; x.font = '700 18px Arial'; x.fillText('ПРАВИЛА ПРОЕЗДА', 10, 19); x.fillStyle = '#556'; for (let y = 40; y < 160; y += 11) x.fillRect(10, y, 120 + (y * 13 % 100), 4); }), X0 - .035, 1.5, zr + .34 < HW - .2 ? zr + .34 : zl - .34, { ry: -Math.PI / 2, cast: false });
   // the vending machine stands in the far corner on the window side, facing the car
   const vm = vendingMachine(); vm.group.position.set(xa + .36, 0, -HW + .46); g.add(vm.group);
-  api.vest = { xa, xb, cz, DW, door: hinge, sides, light: vl, vending: vm, vmFront: new THREE.Vector3(xa + .36 + .31, 0, -HW + .46) };
+  api.vest = { gd, xa, xb, cz, DW, door: hinge, sides, light: vl, vending: vm, vmFront: new THREE.Vector3(xa + .36 + .31, 0, -HW + .46) };
 }
 function vendingMachine() {
   const g = new THREE.Group();
@@ -707,7 +718,7 @@ export function buildDiner() {
   for (const sd of [-1, 1]) { const ws = hallW.concat(kitW); sideWall(g, sd, X0, X1, H + .05, ws, P.wall); box(g, KX - X0, .62, .03, P.panel, (X0 + KX) / 2, .33, sd * (HW - .015), { cast: false }); for (const w of ws) windows.push(windowAt(g, sd, (w.x0 + w.x1) / 2, w.x1 - w.x0, w.y0, w.y1, P, { noSill: w.y0 > .9 })); for (const w of hallW) curtains(g, sd, (w.x0 + w.x1) / 2, 1.32, w.y0, w.y1, '#7a2034', .6); }
   // tables, benches facing each other across each table
   const cloth = std({ color: '#f4f1ea', roughness: .9 }), seatM = std({ color: '#7a2a30', roughness: .55 }), brass = P.trimMat;
-  const shadeM = () => std({ color: '#f6e7c8', emissive: '#ffcf8a', emissiveIntensity: 1.3, roughness: .8, side: THREE.DoubleSide });
+  const shadeM = () => std({ color: '#f6e7c8', emissive: '#ffcf8a', emissiveIntensity: .75, roughness: .8, side: THREE.DoubleSide });
   api.tables = [];
   tx.forEach((x, ti) => [-1, 1].forEach(sd => {
     const tz = sd * (HW - .4);
@@ -769,13 +780,13 @@ export function buildDiner() {
   add(g, new THREE.PlaneGeometry(.8, .5), std({ map: mt, roughness: .7 }), KX + .02, 1.82, -.55, { ry: -Math.PI / 2, cast: false });
   box(g, .04, .62, .9, P.panel, KX + .04, 1.82, -.55, { cast: false });
   // gangway doors: hall end at the aisle, kitchen end at the passage
-  endDoor(g, X0, 0, P, -1); endDoor(g, X1, PZ, P, 1);
+  api.endDoors = { rear: endDoor(g, X0, 0, P, -1), front: endDoor(g, X1, PZ, P, 1, true) }; api.rearX = X0; api.frontZ = PZ;
   // ceiling lights
-  for (let x = X0 + 1; x < X1; x += 2.1) lamps.push(rbox(g, .6, .04, .28, .02, std({ color: '#fff', emissive: '#ffd59a', emissiveIntensity: 1.4 }), x, 2.31, x > KX ? -.3 : 0, { cast: false }));
+  for (let x = X0 + 1; x < X1; x += 2.1) lamps.push(rbox(g, .6, .04, .28, .02, std({ color: '#fff', emissive: '#ffd59a', emissiveIntensity: .8 }), x, 2.31, x > KX ? -.3 : 0, { cast: false }));
   const pls = [-5, -1.5, 2, 5.6].map(x => { const l = new THREE.PointLight('#ffb867', 0, 8, 2); l.position.set(x, 2.1, 0); g.add(l); return l; });
   api.setLights = (k) => {
     const v = Math.max(k, .3);
-    pls.forEach(l => l.intensity = 4.2 * v);
+    pls.forEach(l => l.intensity = 2.6 * v);
     lamps.forEach(l => { l.material.emissiveIntensity = (l.userData.base ?? (l.userData.base = l.material.emissiveIntensity)) * (.35 + v * .65); });
   };
   api.setLights(.9);

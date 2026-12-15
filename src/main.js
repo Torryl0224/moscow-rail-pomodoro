@@ -8,7 +8,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { LINES, CARS, STAFF, MENU, mkRoute, routeAt, geoAt, sunPos, seasonOf, REGIONS, clamp, lerp, curveAt, bendOffsets } from './data.js';
 import * as T from './tex.js';
-import { buildInterior, buildDiner, updateRain, HW } from './interior.js';
+import { buildInterior, buildDiner, updateRain, HW, GW } from './interior.js';
 import { World } from './world.js';
 import { buildTrain, makeFreight, setTrainLights } from './train.js';
 import { makePerson, tray, scanner, teaGlass } from './people.js';
@@ -348,7 +348,7 @@ function act(k) {
   sound.init();
   if (k === 'k') { blindT = blindT > .5 ? 0 : 1; sound.blind && sound.blind(); }
   else if (k === 't') { if (!walk) drinkTea(); }
-  else if (k === 'e') { if (plat) { if (plat.near) boardAgain(); else if (plat.nearV) openStall(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
+  else if (k === 'e') { if (plat) { if (plat.near) boardAgain(); else if (plat.nearV) openStall(); else if (plat.nearT) openTransfer(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
   else if (k === 'shift') { if (plat) sub('', plat.near ? '按 E 回到车上' : '你在站台上——走回车门口按 E 上车', 2.5); else toggleWalk(); }
   else if (k === 'p') openPlanner();
   else if (k === 'f') cycleTS();
@@ -737,10 +737,14 @@ function walkGeo() {
   const I = cur();
   const gF = gangInfo('gangF'), gB = gangInfo('gangB');
   const gangs = { gangF: { x: I.gang.front.x, z: I.gang.front.z, yaw: Math.PI / 2, zh: '← ' + gF.zh, hint: gF.hint }, gangB: { x: I.gang.back.x, z: I.gang.back.z, yaw: -Math.PI / 2, zh: gB.zh + ' →', hint: gB.hint } };
+  // the gangways: through my end door, along the bellows, through the next car's door (only where there is a next car)
+  const gr = [];
+  if (gB.i !== null) { const x = I.X1, z = I.frontZ, za = Math.min(0, z), zb = Math.max(0, z); gr.push({ x0: x - .45, x1: x + .15, z0: z - .24, z1: z + .24 }, { x0: x + .05, x1: x + GW - .05, z0: za - .3, z1: zb + .3 }, { x0: x + GW - .15, x1: x + GW + .3, z0: -.24, z1: .24 }); }
+  if (gF.i !== null) { const x = I.rearX, z = carApi(gF.i).frontZ, za = Math.min(0, z), zb = Math.max(0, z); gr.push({ x0: x - .15, x1: x + .45, z0: -.24, z1: .24 }, { x0: x - GW + .05, x1: x - .05, z0: za - .3, z1: zb + .3 }, { x0: x - GW - .3, x1: x - GW + .15, z0: z - .24, z1: z + .24 }); }
   if (I.cls === 'dining') {
     const K = I.KX, Z = I.PZ, o = dineOrder;
     return { cz: 0, diner: true, X0: I.X0, stand: new THREE.Vector3(I.counter.x, 0, I.counter.z),
-      rects: [{ x0: I.X0 + .3, x1: K - .2, z0: -.42, z1: .42 }, { x0: K - .75, x1: K - .2, z0: -.42, z1: Z + .25 }, { x0: K - .75, x1: I.X1 - .3, z0: Z - .25, z1: Z + .25 }],
+      rects: [{ x0: I.X0 + .3, x1: K - .2, z0: -.42, z1: .42 }, { x0: K - .75, x1: K - .2, z0: -.42, z1: Z + .25 }, { x0: K - .75, x1: I.X1 - .3, z0: Z - .25, z1: Z + .25 }, ...gr],
       spots: { ...gangs,
         order: { x: I.counter.x, z: I.counter.z, yaw: -Math.PI / 2, zh: '吧台点菜', hint: o ? (o.dish ? `菜在 ${o.t.n} 号桌上` : '菜正在做——去你的桌子坐下等') : 'E 点菜' },
         ...(o ? { dine: { x: o.t.x - .6, z: o.t.sd * .36, yaw: o.t.sd > 0 ? Math.PI : 0, zh: `${o.t.n} 号桌`, hint: 'E 坐下用餐' } } : {}) } };
@@ -756,6 +760,7 @@ function walkGeo() {
       { x0: I.X0 - .45, x1: I.X0 + .45, z0: cz - .1, z1: cz + .1 },                   // through the end door
       { x0: v.xa + .95, x1: v.xb - .25, z0: -HW + .28, z1: HW - .28 },               // vestibule
       { x0: v.xa + .3, x1: v.xa + .95, z0: -HW + 1.12, z1: HW - .28 },               // by the gangway door (vending machine in the corner)
+      ...gr,
     ],
     spots: {
       door: { x: v.xb - .78, z: -HW + .5, yaw: 0, zh: '车门口', hint: '车门窗外' },
@@ -770,7 +775,7 @@ const inRect = (r, x, z) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
 function walkable(x, z) { return walk.geo.rects.some(r => inRect(r, x, z)); }
 function toggleWalk() {
   if (dine) { endDine(); return; }
-  if (walk && visit) { const c = consist(); walk.home = true; walkGoTo(visit.idx > c.my ? 'gangB' : 'gangF'); sub('', `走回 ${carNo(c.my)} 号车厢的座位`, 2.5); return; }
+  if (walk && visit) { const c = consist(); walk.home = true; passThrough(visit.idx > c.my ? 'gangB' : 'gangF'); sub('', `走回 ${carNo(c.my)} 号车厢的座位`, 2.5); return; }
   if (walk) { if (walk.dir < 0) return; const s = walk.geo.stand; if (Math.hypot(walk.pos.x - s.x, walk.pos.z - s.z) < .45) sitDown(); else walkGoTo('seat'); return; }
   if (!interior || view !== 'cabin' || (scn) || (ride && ride.sleep) || stage === 'boarding') { if (ride && ride.sleep) sub('', '睡觉中，先按 Z 起床', 2.5); return; }
   if (eating) stopEating(true);
@@ -782,7 +787,7 @@ function toggleWalk() {
   // taking an almost-empty tea glass along, to refill it at the boiler
   const tg = interior.tea;
   if (tg && tg.userData.level < .5 && interior.titanPos) { tg.userData.home = { p: tg.position.clone(), q: tg.quaternion.clone() }; walk.held.L = { obj: tg, k: 0, from: null }; }
-  $('#walkUI').classList.add('on'); walkButtons();
+  $('#walkUI').classList.add('on'); walkButtons(); layoutCars();
   sound.step(.6);
 }
 function sitDown() {
@@ -796,7 +801,7 @@ function finishSit() {
   if (h.R) { const o = h.R.obj, n = foods.filter(f => f.kind === 'snack').length, p = snackSpot(n); moveTo(o, interior.group, p, faceMeQ(p), .6, .03, () => { addFood(o, 'snack'); sub('', `${(SNACKS.find(s => s.id === o.userData.snack) || {}).zh}放在桌上了，按 E 吃`, 3); }); }
   look.yaw = 0; look.pitch = -.08;
   if (interior.door) interior.doorOpenK = 0;
-  walk = null; sound.setNoise(CAR(interior.cls).noise);
+  walk = null; sound.setNoise(CAR(interior.cls).noise); layoutCars(false);
 }
 function walkGoTo(id) {
   if (!walk || walk.dir < 0) return;
@@ -829,7 +834,7 @@ function walkUse() {
   const n = nearSpot();
   if (n === 'vend') openVending();
   else if (n === 'titan') useTitan();
-  else if (n === 'gangF' || n === 'gangB') goCar(n);
+  else if (n === 'gangF' || n === 'gangB') passThrough(n);
   else if (n === 'order') dinerOrder();
   else if (n === 'dine') sitDine();
   else if (n === 'seat') sitDown();
@@ -952,7 +957,7 @@ function gangInfo(which) {        // gangF: the vestibule end (toward the rear),
   if (i > c.n - 1) return { i: null, zh: '车尾', hint: '这是最后一节车厢' };
   if (i < c.first) return { i: null, zh: '车头', hint: c.first ? '前面是机车，过不去' : '前面是司机室，过不去' };
   const nm = i === c.diner ? '餐车' : `${carNo(i)} 号车厢`;
-  return { i, zh: nm, hint: `E 去${nm}` + (i === c.my ? '（你的座位）' : '') };
+  return { i, zh: nm, hint: `E 穿过连接处去${nm}` + (i === c.my ? '（你的座位）' : '') };
 }
 function carApi(i) {
   const c = consist(); if (i === c.my) return interior;
@@ -964,28 +969,41 @@ function carApi(i) {
   }
   return carCache.get(i);
 }
-function goCar(which) {
+// the cars on both sides stand behind their gangways while I'm up and walking (lit only by their windows: their lamps stay off
+// so the light count — and every shader — stays the same); stepping past the far door makes that car the current one
+function carLights(api, on) { api.group.traverse(o => { if (o.isPointLight) o.visible = on; }); }
+function neighbour(sd) {
+  const gi = gangInfo(sd === 'F' ? 'gangB' : 'gangF'); if (gi.i === null) return null;
+  const api = carApi(gi.i), c = cur();
+  return { i: gi.i, api, off: sd === 'F' ? c.X1 + GW - api.rearX : c.rearX - GW - api.X1 };
+}
+function layoutCars(show = true) {
+  const c = cur(), keep = new Set([c.group]);
+  c.group.position.x = 0; c.group.visible = true; carLights(c, true);
+  if (walk) { walk.nbF = walk.nbR = null; }
+  if (show && walk) for (const sd of ['F', 'R']) { const n = neighbour(sd); if (!n) continue; n.api.group.position.x = n.off; n.api.group.visible = true; carLights(n.api, false); keep.add(n.api.group); walk['nb' + sd] = n; }
+  for (const a of [dine ? dine.home : interior, ...carCache.values()]) if (a && !keep.has(a.group)) { a.group.visible = false; a.group.position.x = 0; }
+}
+function crossTo(n) {
+  const W = walk, c = consist();
+  for (const sd of ['L', 'R']) if (W.held[sd]) n.api.group.attach(W.held[sd].obj);
+  W.pos.x -= n.off; if (W.goal) W.goal.pts.forEach(p => { p[0] -= n.off; });
+  visit = n.i === c.my ? null : { idx: n.i, api: n.api };
+  layoutCars(); W.geo = walkGeo(); W.inV = undefined; W.hintS = null; W.near = null; walkButtons();
+  walkers.forEach(w => w.p.root.visible = !visit);
+  if (n.i === c.diner) sub('Вагон-ресторан', '餐车：走到吧台按 E 点菜，做好了坐下吃', 4);
+  else sub('', `${carNo(n.i)} 号车厢` + (visit ? '' : ' · 你的车厢'), 2.5);
+}
+// E at a gangway door (or Shift from another car): walk up to the door, through the bellows, into the next car
+function passThrough(which) {
   const gi = gangInfo(which);
   if (gi.i === null) { sub('', gi.hint, 2.5); if (walk) walk.home = false; return; }
   if (!walk || walk.busy) return;
-  walk.busy = true; fade(true); sound.doorSwing(true);
-  setTimeout(() => {
-    if (!walk) { fade(false); return; }
-    const c = consist(), from = cur(), to = carApi(gi.i);
-    from.group.visible = false; to.group.visible = true;
-    visit = gi.i === c.my ? null : { idx: gi.i, api: to };
-    for (const sd of ['L', 'R']) if (walk.held[sd]) to.group.attach(walk.held[sd].obj);
-    walk.geo = walkGeo();
-    const sp = walk.geo.spots[which === 'gangF' ? 'gangB' : 'gangF'];
-    walk.pos.set(sp.x + (which === 'gangF' ? -.15 : .15), 0, sp.z); walk.yaw = which === 'gangF' ? Math.PI / 2 : -Math.PI / 2; walk.pitch = -.05;
-    walk.k = 1; walk.dir = 1; walk.vel.set(0, 0); walk.goal = null; walk.busy = false; walk.near = null; walk.inV = undefined; walk.hintS = null;
-    walkButtons();
-    walkers.forEach(w => w.p.root.visible = !visit);
-    fade(false); sound.doorSwing(false);
-    if (gi.i === c.diner) sub('Вагон-ресторан', '餐车：走到吧台按 E 点菜，做好了坐下吃', 4);
-    else sub('', `${carNo(gi.i)} 号车厢` + (visit ? '' : ' · 你的车厢'), 2.5);
-    if (walk.home) { if (!visit) walkGoTo('seat'); else walkGoTo(gi.i > c.my ? 'gangB' : 'gangF'); }
-  }, 450);
+  walkGoTo(which); if (!walk.goal) return;
+  const I = cur(), pts = walk.goal.pts;
+  if (which === 'gangB') { const x = I.X1, z = I.frontZ; pts.push([x + .25, z], [x + GW - .25, 0], [x + GW + .7, 0]); }
+  else { const x = I.rearX, z = carApi(gi.i).frontZ; pts.push([x - .25, 0], [x - GW + .25, z], [x - GW - .7, z]); }
+  walk.goal.id = 'pass'; walk.goal.yaw = undefined;
 }
 function resetCars() {
   if (dine) { interior = dine.home; foods.length = 0; foods.push(...dine.saved); eating = null; dine = null; }
@@ -993,7 +1011,7 @@ function resetCars() {
   visit = null; dineOrder = null;
   for (const a of carCache.values()) interiorRoot.remove(a.group);
   carCache.clear();
-  if (interior) interior.group.visible = true;
+  if (interior) { interior.group.visible = true; interior.group.position.x = 0; carLights(interior, true); }
   walkers.forEach(w => w.p.root.visible = true);
 }
 // ---- the restaurant car: order at the bar, the cook makes it, eat it at your table ----
@@ -1038,7 +1056,7 @@ function sitDine() {
     const home = interior, D = o.D, t = o.t, held = walk.held;
     if (held.L) { const tg = held.L.obj, hm = tg.userData.home; home.group.attach(tg); tg.position.copy(hm.p); tg.quaternion.copy(hm.q); }
     const carry = held.R ? held.R.obj : null;
-    walk = null; $('#walkUI').classList.remove('on'); $('#walkHint').classList.remove('on');
+    walk = null; $('#walkUI').classList.remove('on'); $('#walkHint').classList.remove('on'); layoutCars(false);
     const lapD = new THREE.Object3D(); lapD.position.set(t.x - .04, .76, t.z); D.group.add(lapD);
     // while I sit here, "my seat" is this table: the seat camera, the table and the eating all work as at home
     const proxy = Object.assign(Object.create(home), { group: D.group, eye: new THREE.Vector3(t.x - .52, 1.16, t.z), baseYaw: 0, table: new THREE.Vector3(t.x - .2, .76, t.z - t.sd * .2), laptop: { group: lapD, setOpen() {}, update() {} }, tea: null, door: null, snack: new THREE.Group() });
@@ -1063,7 +1081,7 @@ function endDine() {
   for (const f of keep) { const p = snackSpot(foods.filter(x => x.kind === 'snack').length); home.group.attach(f.obj); f.obj.position.copy(p); f.obj.quaternion.copy(faceMeQ(p)); addFood(f.obj, 'snack'); }
   walk = { k: 1, dir: 1, geo: null, pos: new THREE.Vector3(t.x - .6, 0, t.sd * .3), yaw: -Math.PI / 2, pitch: -.05, startYaw: -Math.PI / 2, vel: new THREE.Vector2(), bob: 0, stepAcc: 0, goal: null, held: { L: null, R: null }, near: null };
   walk.geo = walkGeo(); walk.mid = walk.pos.clone();
-  $('#walkUI').classList.add('on'); walkButtons(); sound.step(.6);
+  $('#walkUI').classList.add('on'); walkButtons(); layoutCars(); sound.step(.6);
   sub('', o && o.dish ? '吃好了，起身。Shift 走回自己的座位' : '起身了。菜做好了会端到桌上', 3);
 }
 // ---------------- babushkas on the platform at some stops: pirozhki, potatoes, dried fish, ice cream ----------------
@@ -1143,6 +1161,18 @@ function walkTick(dt) {
   }
   if (!walk) return;
   const W = walk;
+  {
+    const C = cur(), list = [[C, 'front', !!W.nbF], [C, 'rear', !!W.nbR]];
+    if (W.nbF) list.push([W.nbF.api, 'rear', true]); if (W.nbR) list.push([W.nbR.api, 'front', true]);
+    for (const [A, k, ok] of list) {
+      const d = A.endDoors && A.endDoors[k]; if (!d) continue;
+      const lx = W.pos.x - A.group.position.x, want = ok && W.k >= 1 && Math.abs(lx - d.x) < 1.7 && Math.abs(W.pos.z - d.z) < 1.1 ? 1 : 0, was = d.k > .5;
+      d.k = clamp(d.k + clamp(want - d.k, -dt * 1.2, dt * 2.2), 0, 1); d.leaf.rotation.y = d.closed - 1.4 * easeIO(d.k);
+      if (was !== d.k > .5 && A === C) sound.doorSwing(!was);
+    }
+    if (W.nbF && W.pos.x > C.X1 + GW + .05) crossTo(W.nbF);
+    else if (W.nbR && W.pos.x < C.rearX - GW - .05) crossTo(W.nbR);
+  }
   W.k = clamp(W.k + W.dir * dt / 1.5, 0, 1);
   if (W.dir < 0 && W.k <= 0) { finishSit(); return; }
   if (interior.door) interior.doorOpenK = Math.max(interior.doorOpenK || 0, Math.min(1, W.k * 2));
@@ -1164,7 +1194,7 @@ function walkTick(dt) {
   let vx = (fwd.x * fx + right.x * sx) * WALK_V, vz = (fwd.z * fx + right.z * sx) * WALK_V;
   if (W.goal && !W.busy) {
     const [gx, gz] = W.goal.pts[0], dx = gx - W.pos.x, dz = gz - W.pos.z, dd = Math.hypot(dx, dz);
-    if (dd < .06) { W.goal.pts.shift(); if (!W.goal.pts.length) { W.turnTo = W.goal.yaw; const id = W.goal.id; W.goal = null; if (id === 'seat') setTimeout(sitDown, 350); else if (W.home && id.startsWith('gang')) setTimeout(() => walk && goCar(id), 250); } }
+    if (dd < .06) { W.goal.pts.shift(); if (!W.goal.pts.length) { W.turnTo = W.goal.yaw; const id = W.goal.id; W.goal = null; if (id === 'seat') setTimeout(sitDown, 350); else if (W.home && id === 'pass') setTimeout(() => { if (!walk) return; if (!visit) walkGoTo('seat'); else passThrough(visit.idx > consist().my ? 'gangB' : 'gangF'); }, 150); } }
     else { const sp = Math.min(WALK_V * .85, dd * 3); vx = dx / dd * sp; vz = dz / dd * sp; let dh = Math.atan2(-dx, -dz) - W.yaw; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); W.yaw += dh * Math.min(1, dt * 5); }
   }
   if (W.turnTo !== undefined) { let dh = W.turnTo - W.yaw; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); W.yaw += dh * Math.min(1, dt * 4); if (Math.abs(dh) < .01) W.turnTo = undefined; }
@@ -1514,7 +1544,7 @@ function stepOut() {
     const held = walk.held;
     if (held.L) { const tg = held.L.obj, home = tg.userData.home; interior.group.attach(tg); tg.position.copy(home.p); tg.quaternion.copy(home.q); }
     if (held.R) { const o = held.R.obj, n = foods.filter(f => f.kind === 'snack').length, p = snackSpot(n); interior.group.attach(o); o.position.copy(p); o.quaternion.copy(faceMeQ(p)); addFood(o, 'snack'); }
-    walk = null; $('#walkUI').classList.remove('on'); $('#walkHint').classList.remove('on');
+    walk = null; $('#walkUI').classList.remove('on'); $('#walkHint').classList.remove('on'); layoutCars(false);
     plat = { x: PLAT_DOOR.x - .3, z: -2.75, yaw: -.55, pitch: -.04, vel: new THREE.Vector3(), bob: 0, st: h.pt.st, warned: false, hintS: '' };
     $('#platUI').classList.add('on'); $('#platN').textContent = h.pt.st.zh;
     applyVisibility(); fade(false);
@@ -1565,7 +1595,8 @@ function platTick(dt) {
   if (sp > .3 && Math.floor(plat.bob / Math.PI) !== Math.floor((plat.bob - dt * sp * 5.2) / Math.PI)) sound.step(.45);
   const near = Math.abs(plat.x - PLAT_DOOR.x) < 1.3 && plat.z > -3.6;
   plat.nearV = !near && !!vendor && Math.hypot(plat.x - vendor.front.x, plat.z - vendor.front.z) < 1.1;
-  const hs = near ? 'E 回到车上' : plat.nearV ? 'E 跟大妈买点吃的' : '';
+  plat.nearT = !near && !plat.nearV && nearFarTrain();
+  const hs = near ? 'E 回到车上' : plat.nearV ? 'E 跟大妈买点吃的' : plat.nearT ? `E 换乘这趟车（开往 ${farTrain.d.b.zh}）` : '';
   if (hs !== plat.hintS) { plat.hintS = hs; $('#walkHint').textContent = hs; $('#walkHint').classList.toggle('on', !!hs); }
   plat.near = near;
 }
@@ -1852,15 +1883,82 @@ function rideTick(dt) {
   sleepTick(dt, cm);
   if (!scn && !walk && !plat && !ride.sleep && !ride.insp && r.sec > 1200 && ride.t > r.sec * .3) { ride.insp = true; staffVisit('inspect'); }
   // oncoming freight
-  if (speed > 8 && ride.t > ride.nextFreight && !freight && !world.eventsIn(dist - 1500, dist + 2500).some(e => e.type === 'station' || e.type === 'tunnel' || e.type === 'bridge')) spawnFreight();
+  if (speed > 8 && ride.t > ride.nextFreight && !freight && !world.eventsIn(dist - 1500, dist + 2500).some(e => e.type === 'tunnel' || e.type === 'bridge')) spawnFreight(world.eventsIn(dist - 1800, dist + 3200).some(e => e.type === 'station') ? (Math.random() < .55 ? 'emu' : 'coach') : undefined);
+  // standing at a station: now and then a train runs through on the far track (never while one stands there)
+  { const h = stopNow(); if (h && !freight && !farTrain && ride.farSeen && ride.farSeen.has(h.pt.st.id) && h.left / xs() > 25 && ride.t > (ride.nextPass || 0)) { ride.nextPass = ride.t + (90 + Math.random() * 240) * xs(); if (Math.random() < .5) spawnFreight(Math.random() < .5 ? 'emu' : 'coach', 900 + Math.random() * 700); } }
   if (ride.t > ride.nextFreight && freight) ride.nextFreight = ride.t + 30;
   // spoon clinks
   if (speed > 5 && Math.random() < dt * .08) sound.spoon();
 }
 
+// the neighbour track swings out behind the island platform at every station (world.js draws the turnouts): z at world distance ax
+const FAR_Z = -9.4, RAMP = 110;
+function farZ(ax) {
+  for (const e of world.eventsIn(ax - RAMP, ax + RAMP)) if (e.type === 'station') { if (ax >= e.x0 && ax <= e.x1) return FAR_Z; const d = ax < e.x0 ? e.x0 - ax : ax - e.x1; return FAR_Z + (-4.1 - FAR_Z) * d / RAMP; }
+  return -4.1;
+}
+// a train turned around (rotation π) on that track: every car follows the track's z, and turns along the turnouts
+function bendCars(g) {
+  for (const c of g.children) {
+    if (!c.userData.len && !c.userData.wheels) continue;
+    const wx = g.position.x - c.position.x, ax = dist + wx, z = farZ(ax), s = (farZ(ax + 4) - farZ(ax - 4)) / 8;
+    c.position.z = g.position.z - z; c.rotation.y = -Math.atan(s);
+  }
+}
+// ---------------- passenger trains standing on the far track: some stops have one, you can walk across the platform and change to it ----------------
+let farTrain = null;
+function transferDests(here) {
+  const car = CAR(S.car), out = [];
+  for (const a of LINES.flatMap(l => l.stations.filter(s => s.name === here.name))) for (const b of a.line.stations) {
+    if (b === a || (ride && b.id === ride.route.b.id)) continue;
+    const r = mkRoute(a, b, S.car); if (r.err || r.km > car.range || r.km < 15) continue; out.push({ a, b, r });
+  }
+  return out;
+}
+function farTrainTick(dt) {
+  if (farTrain) { farTrain.g.position.x -= speed * dt; if (farTrain.g.position.x < -1500 || !ride) { scene.remove(farTrain.g); farTrain = null; } }
+  const h = ride && stage === 'riding' ? stopNow() : null; if (!h || farTrain || freight) return;
+  ride.farSeen = ride.farSeen || new Set(); const key = h.pt.st.id; if (ride.farSeen.has(key)) return; ride.farSeen.add(key);
+  if (Math.random() > (h.pt.st.major ? .7 : .45)) return;                       // not every station: completely random
+  const ds = transferDests(h.pt.st); if (!ds.length) return;
+  const d = ds[(Math.random() * ds.length) | 0], seat = S.car === 'seat';
+  const g = buildTrain(seat ? d.r.line.trainDay : 'night', seat ? 'seat' : 'kupe'); g.rotation.y = Math.PI;
+  const e = world.eventsIn(dist - 400, dist + 400).find(e => e.type === 'station');
+  const cx = (e ? e.x - dist : PLAT_DOOR.x) + (g.userData.frontX + g.userData.rearX) / 2;
+  g.position.set(cx, 0, -4.1); scene.add(g); bendCars(g); g.userData.setDoors && g.userData.setDoors(1);
+  const half = (g.userData.frontX - g.userData.rearX) / 2;
+  farTrain = { g, d, half, here: h.pt.st };
+  sub('', `对面站台停着一趟${seat ? d.r.line.trainDay : '长途'}列车，开往${d.b.zh}——想换乘可以下车走过去`, 5);
+}
+function nearFarTrain() { return !!(farTrain && plat && plat.z < -6.4 && Math.abs(plat.x - farTrain.g.position.x) < farTrain.half - 3); }
+function openTransfer() {
+  const f = farTrain; if (!f || !plat) return;
+  const dlg = $('#dlgMenu'), d = f.d, car = CAR(S.car), mins = Math.round(d.r.sec / 60);
+  $('#mT').textContent = `换乘 · 开往 ${d.b.zh}`; $('#mRu').textContent = `${d.a.name.replace(/ \(.+\)/, '')} → ${d.b.name.replace(/ \(.+\)/, '')}`; $('#mPts').textContent = `★ ${Math.floor(S.pts)}`;
+  $('#mNote').textContent = `这一段坐到这里就结束（已经拿到的里程积分都算数，没有到站奖励），然后从 ${f.here.zh} 坐这趟车出发。`;
+  $('#mGrid').innerHTML = `<button class="dish" data-go="1"><span class="p free">${Math.round(d.r.km)} км</span><span class="e">🚆</span><div class="zh">上车，去${d.b.zh}</div><div class="ru">${d.r.train || ''}</div><div class="d">${car.zh} · 约 ${mins >= 60 ? Math.floor(mins / 60) + ' 小时 ' : ''}${mins % 60} 分钟 · 预计 +${Math.floor(d.r.km / 5 * car.mult * PTS_X)}★ 到站奖励</div></button>`;
+  $('#mNo').textContent = '不换了';
+  const done = () => { dlg.onclose = null; dlg.oncancel = null; if (dlg.open) dlg.close(); $('#mNo').textContent = '不用了，谢谢'; };
+  $('#mGrid').querySelector('.dish').onclick = () => { done(); doTransfer(f); };
+  $('#mNo').onclick = done; dlg.oncancel = e => { e.preventDefault(); done(); };
+  dlg.showModal();
+}
+function doTransfer(f) {
+  const d = f.d, got = ride ? ride.pts : 0;
+  fade(true); sound.step(.8);
+  setTimeout(() => {
+    if (!ride) { fade(false); return; }
+    if (farTrain) { scene.remove(farTrain.g); farTrain = null; }
+    ride.awayNote = `在 ${f.here.zh} 换乘去 ${d.b.zh}`;
+    finishRide(false); if ($('#dlgRes').open) $('#dlgRes').close();
+    S.line = d.a.line.id; S.at = d.a.id; S.from = d.a.id; S.to = d.b.id; save(); fillSelects(); refreshPreview();
+    startRide();
+    sub('换乘', `上一段 +${got}★。现在坐上了开往 ${d.b.zh} 的列车`, 5);
+  }, 700);
+}
 // oncoming trains on the neighbour track: freight, EMU (Lastochka / Sapsan) or a long-distance coach train
 let freight = null;
-function spawnFreight(kind) {
+function spawnFreight(kind, from = 1800) {
   const r = Math.random(); kind = kind || (r < .5 ? 'freight' : r < .75 ? 'emu' : 'coach');
   let g, v, len, off;
   if (kind === 'freight') { g = makeFreight((Math.random() * 1e9) | 0, 30 + (Math.random() * 30 | 0)); v = 16 + Math.random() * 8; len = g.userData.len; off = 0; }
@@ -1868,7 +1966,7 @@ function spawnFreight(kind) {
     g = buildTrain(kind === 'emu' ? (Math.random() < .5 ? 'Сапсан' : 'Ласточка') : 'night', kind === 'emu' ? 'seat' : 'kupe');
     g.rotation.y = Math.PI; off = g.userData.frontX; len = g.userData.frontX - g.userData.rearX; v = kind === 'emu' ? 30 + Math.random() * 25 : 22 + Math.random() * 10;
   }
-  g.position.set(1800 + off, 0, -4.1); scene.add(g);
+  g.position.set(from + off, 0, -4.1); scene.add(g);
   freight = { g, v, len, off, kind, heard: false };
   if (ride) ride.nextFreight = ride.t + 150 + Math.random() * 260;
 }
@@ -1876,6 +1974,7 @@ function freightTick(dt) {
   if (!freight) return; const f = freight; f.g.position.x -= (speed + f.v) * dt;
   const head = f.g.position.x - f.off;
   if (f.g.userData.update) f.g.userData.update(dt, f.v);
+  if (f.kind !== 'freight') bendCars(f.g);
   if (!f.heard && head < 60 + (speed + f.v) * 1.2) { f.heard = true; sound.horn(f.kind !== 'emu'); }
   if (!f.met && head < 2) { f.met = true; sound.freightPass(f.len / (speed + f.v + .1)); sound.pressure && sound.pressure(); }
   if (head + f.len < -800) { scene.remove(f.g); f.g.traverse(o => { if (o.isInstancedMesh) o.dispose(); }); freight = null; }
@@ -1941,7 +2040,7 @@ function step(now) {
     tunnelK += (tunTarget - tunnelK) * Math.min(1, dt * 3);
     const crossingNear = world.events.some(e => e.type === 'crossing' && Math.abs(e.x - dist) < 600);
     world.update(dt, dist, speed, { crossingNear }); world.animatePeople(dt);
-    curveTick(dt); drinkTick(dt); movesTick(dt); eatTick(dt); walkTick(dt); platTick(dt); vendorTick(); stationLightTick(dt); interiorRoot.rotation.x = scn && !scn.inside ? 0 : body.roll; if (train) train.rotation.x = body.roll * .8;
+    curveTick(dt); drinkTick(dt); movesTick(dt); eatTick(dt); walkTick(dt); platTick(dt); vendorTick(); farTrainTick(dt); stationLightTick(dt); interiorRoot.rotation.x = scn && !scn.inside ? 0 : body.roll; if (train) train.rotation.x = body.roll * .8;
     if (train && train.userData.update) train.userData.update(dt, speed);
     updateSky(dt);
     sound.update(dt, speed, dist, { curve: Math.abs(body.k), tunnel: tunnelK, bridge: ev && ev.type === 'bridge', welded: ride && ride.route.line.id === 'okt' });
@@ -2207,4 +2306,4 @@ async function boot() {
 setTimeout(boot, 50);
 
 // debug hooks
-window.__rzd = { goCar, dinerOrder, sitDine, endDine, openStall, consist, cur, get visit() { return visit; }, get dineOrder() { return dineOrder; }, get vendor() { return vendor; }, get stage() { return stage; }, get train() { return train; }, getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, get cig() { return cig; }, cigStart: () => cigStart(), act: k => act(k), askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
+window.__rzd = { farZ, openTransfer, get farTrain() { return farTrain; }, get freight() { return freight; }, spawnFreight, passThrough, layoutCars, dinerOrder, sitDine, endDine, openStall, consist, cur, get visit() { return visit; }, get dineOrder() { return dineOrder; }, get vendor() { return vendor; }, get stage() { return stage; }, get train() { return train; }, getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, get cig() { return cig; }, cigStart: () => cigStart(), act: k => act(k), askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
