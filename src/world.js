@@ -8,6 +8,14 @@ import { REGIONS } from './data.js';
 import { makePerson } from './people.js';
 
 const std = o => new THREE.MeshStandardMaterial(o);
+// The ground texture (snow above all) is a fine pattern: scrolling past quickly it crawls and flickers. So with speed the
+// ground colour is read from a blurry mip level and its bumps fade, and it settles to a calm even surface at speed.
+const GBL = { value: 0 };
+function groundBlur(sh) {
+  sh.uniforms.uBl = GBL;
+  sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uBl;')
+    .replace('#include <map_fragment>', '#include <map_fragment>\n#ifdef USE_MAP\n  diffuseColor.rgb = mix(diffuseColor.rgb, texture2D(map, vMapUv, 8.0).rgb * diffuse, uBl);\n#endif');
+}
 const C = 200;                 // chunk length (m)
 const SUB = 25;                // track sub-segment length
 const NEIGH = -4.1;            // neighbour track z
@@ -89,9 +97,9 @@ function blockTex(night) {
 }
 function mastGeo() {
   const pole = new THREE.CylinderGeometry(.13, .19, 9.5, 10); pole.translate(0, 4.75 - 1.1, 0);
-  const arm1 = new THREE.CylinderGeometry(.035, .035, 3.6, 6); arm1.rotateX(Math.PI / 2); arm1.translate(0, 6.6, 1.8);
-  const arm2 = new THREE.CylinderGeometry(.03, .03, 3.9, 6); arm2.rotateX(Math.PI / 2 - .25); arm2.translate(0, 7.2, 1.8);
-  const ins = []; for (const [y, z] of [[6.6, .25], [7.35, .25]]) { const i = new THREE.CylinderGeometry(.07, .07, .4, 8); i.rotateX(Math.PI / 2); i.translate(0, y, z); ins.push(i); }
+  const arm1 = new THREE.CylinderGeometry(.035, .035, 3.6, 6); arm1.rotateX(Math.PI / 2); arm1.translate(0, 6.6, -1.8);
+  const arm2 = new THREE.CylinderGeometry(.03, .03, 3.9, 6); arm2.rotateX(Math.PI / 2 - .25); arm2.translate(0, 7.2, -1.8);
+  const ins = []; for (const [y, z] of [[6.6, -.25], [7.6, -.25]]) { const i = new THREE.CylinderGeometry(.07, .07, .4, 8); i.rotateX(Math.PI / 2); i.translate(0, y, z); ins.push(i); }
   return { pole, arms: merge([arm1, arm2]), ins: merge(ins) };
 }
 function telPoleGeo() { const p = new THREE.CylinderGeometry(.09, .12, 7.5, 7); p.translate(0, 3.75 - 1.25, 0); const a = new THREE.BoxGeometry(.1, .1, 1.6); a.translate(0, 5.9, 0); const b = new THREE.BoxGeometry(.1, .1, 1.2); b.translate(0, 5.4, 0); return merge([p, a, b]); }
@@ -184,7 +192,8 @@ export class World {
         .replace('#include <map_fragment>', `#include <map_fragment>
         vec2 q = vec2(vWp.x + uOff, vWp.z);
         float m = n2(q*.012)*.6 + n2(q*.045)*.3 + n2(q*.2)*.1;
-        diffuseColor.rgb *= .78 + m*.42;`);
+        diffuseColor.rgb *= mix(.78 + m*.42, .99, uBl);`);
+      groundBlur(sh);
     };
     const ground = new THREE.Mesh(new THREE.PlaneGeometry(9000, 9000), this.groundMat);
     ground.rotation.x = -Math.PI / 2; ground.position.y = GROUND_Y - .02; ground.receiveShadow = true; this.scene.add(ground); this.ground = ground;
@@ -210,6 +219,7 @@ export class World {
     const ballastMat = std({ map: bed.map, normalMap: bed.normalMap, roughness: .95 });
     const gravMat = std({ map: grav.map, normalMap: grav.normalMap, roughness: .95 });
     const slopeMat = std({ map: gPack.map, normalMap: gPack.normalMap, roughness: .95, color: '#d8d8d0' });
+    slopeMat.onBeforeCompile = sh => { bendPatch(sh); groundBlur(sh); };
     this.mats.bed = ballastMat; this.mats.grav = gravMat; this.mats.slope = slopeMat;
     const cc = T.concrete(); this.mats.concrete = std({ map: cc.map, normalMap: cc.normalMap, roughness: .9 });
     const asp = T.asphalt(); this.mats.asphalt = std({ map: asp.map, normalMap: asp.normalMap, roughness: .9 });
@@ -312,6 +322,9 @@ export class World {
     // ground/tex scroll
     if (this.groundOff) this.groundOff.value = dist % 100000;
     const off = (dist / 22) % 1; this.groundMat.map.offset.x = off; this.groundMat.normalMap.offset.x = off;
+    // calm the ground down as the speed goes up (about 30 m/s = 110 km/h and more: fully)
+    GBL.value += (Math.max(0, Math.min(1, (speed - 8) / 22)) - GBL.value) * Math.min(1, dt * 2);
+    const nk = .8 * (1 - .9 * GBL.value); this.groundMat.normalScale.set(nk, nk); this.mats.slope.normalScale.set(nk, nk);
     this.mats.water.normalMap.offset.set(this.time * .02, this.time * .013);
     // dynamic objects (oncoming trains etc.)
     if (this.dynamic) this.dynamic.forEach(d => d.update && d.update(dt, dist, speed));

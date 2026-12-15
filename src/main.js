@@ -227,11 +227,18 @@ function updateCamera(dt) {
     camera.position.y -= FLOOR; camera.position.applyAxisAngle(XAX, body.roll); camera.position.y += FLOOR;
     camera.quaternion.premultiply(qRoll.setFromAxisAngle(XAX, body.roll));
   } else if (view === 'outside') {
+    if (fly && fly.phase !== 'out') {   // a spot beside the line: look at the train's head as it comes, then along its side as it passes
+      const d = (train ? train.userData.frontX : 0) - fly.x;
+      fly.tx += (fly.x + clamp(d, -40, 80) - fly.tx) * Math.min(1, dt * 3);
+      camera.position.set(fly.x, 1.2, 8);
+      camera.lookAt(fly.tx, 1.7, 0); camera.fov += (50 - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix();
+    } else {
     if (look.autoOrbit) look.orbitAz += dt * .02;
     const cx = train ? train.userData.frontX - 16 : 4, cy = 2.4;
     camera.position.set(cx + Math.cos(look.orbitAz) * look.orbitR * Math.cos(look.orbitEl), cy + Math.sin(look.orbitEl) * look.orbitR, Math.sin(look.orbitAz) * look.orbitR * Math.cos(look.orbitEl));
     camera.position.y = Math.max(camera.position.y, -.2 + 1.2);
     camera.lookAt(cx, cy, 0); camera.fov += (55 - camera.fov) * Math.min(1, dt * 4); camera.updateProjectionMatrix();
+    }
     sun.target.position.set(0, 0, 0); sun.position.copy(sunDir).multiplyScalar(120);
     const sc = sun.shadow.camera; if (sc.right !== 70) { sc.left = -70; sc.right = 70; sc.top = 40; sc.bottom = -40; sc.near = 1; sc.far = 300; sc.updateProjectionMatrix(); }
   }
@@ -364,6 +371,34 @@ addEventListener('keydown', e => {
   if (e.key === '1') setView('cabin'); if (e.key === '2') setView('outside'); if (e.key === '3') setView('map');
 });
 
+// Watch my own train pass: cut to a spot beside the line (outside the railway), let the train go by, then cut back to the cabin.
+// The world scrolls past a fixed train, so the lineside camera moves backwards along the train at the train's speed.
+let fly = null;   // { phase: 'out' (fading out) | 'shot' | 'back' (fading out again), t, x (camera, along the train), tx (look point) }
+const watchBtn = $('#watchBtn');
+const flyOk = () => !!ride && stage === 'riding' && !scn && !walk && !plat && !fly && !ride.sleep && !!train && speed > 8 &&
+  !world.eventsIn(dist - 500, dist + 900).some(e => e.type === 'tunnel' || e.type === 'bridge');
+function flyClick() {
+  if (fly) { if (fly.phase === 'shot') { fly.phase = 'back'; fly.t = 0; fade(true); } return; }
+  if (!flyOk()) return;
+  sound.init(); fly = { phase: 'out', t: 0, x: 0, tx: 0 }; fade(true);
+}
+if (watchBtn) watchBtn.onclick = flyClick;
+function flyTick(dt) {
+  if (watchBtn) {
+    const shot = !!fly && fly.phase === 'shot';
+    watchBtn.style.display = (shot || flyOk()) && view !== 'map' ? '' : 'none';
+    watchBtn.textContent = shot ? '回到车厢' : '看列车经过';
+  }
+  if (!fly) return;
+  fly.t += dt;
+  if (fly.phase === 'out') {
+    if (fly.t > .8) { fly.phase = 'shot'; fly.t = 0; fly.x = train.userData.frontX + 130; fly.tx = fly.x + 80; setView('outside'); fade(false); }
+  } else if (fly.phase === 'shot') {
+    fly.x -= speed * dt;
+    if (view !== 'outside') { fly = null; fade(false); return; }          // the player switched view: stop
+    if (fly.x < train.userData.rearX - 45 || fly.t > 50 || speed < 2) { fly.phase = 'back'; fly.t = 0; fade(true); }
+  } else if (fly.t > .8) { setView('cabin'); fade(false); fly = null; }
+}
 function setView(v) {
   if (v === 'map') { $('#map').classList.add('on'); drawMap(); } else $('#map').classList.remove('on');
   if (v !== 'map') view = v;
@@ -1883,6 +1918,7 @@ function rideTick(dt) {
   // ticket inspection
   sleepTick(dt, cm);
   if (!scn && !walk && !plat && !ride.sleep && !ride.insp && r.sec > 1200 && ride.t > r.sec * .3) { ride.insp = true; staffVisit('inspect'); }
+  flyTick(dt);
   // oncoming freight
   if (speed > 8 && ride.t > ride.nextFreight && !freight && !world.eventsIn(dist - 1500, dist + 2500).some(e => e.type === 'tunnel' || e.type === 'bridge')) spawnFreight(world.eventsIn(dist - 1800, dist + 3200).some(e => e.type === 'station') ? (Math.random() < .55 ? 'emu' : 'coach') : undefined);
   // standing at a station: now and then a train runs through on the far track (never while one stands there)
