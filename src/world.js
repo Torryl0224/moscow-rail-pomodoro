@@ -475,6 +475,34 @@ export class World {
       const halo = new THREE.Sprite(this.mats.halo); halo.scale.set(2.6, 2.6, 1); halo.position.set(x, 5.7, -5.9); grp.add(halo);
       if ((x / 22 | 0) % 2) { const b = new THREE.Mesh(this._bench || (this._bench = merge([Object.assign(new THREE.BoxGeometry(1.8, .06, .45)).translate(0, .45, 0), new THREE.BoxGeometry(1.8, .5, .05).translate(0, .75, -.2), new THREE.BoxGeometry(.08, .45, .4).translate(-.8, .22, 0), new THREE.BoxGeometry(.08, .45, .4).translate(.8, .22, 0)])), this.mats.wood); b.position.set(x + 6, .9, -6.2); grp.add(b); }
     }
+    // platform furniture: an urn beside every bench, a marked smoking spot past the canopy, a lit kiosk, track numbers on the columns
+    const urnM = this._urnM || (this._urnM = std({ color: '#7e7c77', roughness: .92 })), urnG = this._urnG || (this._urnG = merge([new THREE.CylinderGeometry(.21, .17, .62, 14).translate(0, .31, 0), new THREE.CylinderGeometry(.235, .235, .05, 14).translate(0, .64, 0), new THREE.TorusGeometry(.17, .025, 6, 14).rotateX(Math.PI / 2).translate(0, .62, 0)]));
+    const urn = (x, z) => { const u = new THREE.Mesh(urnG, urnM); u.position.set(x, .9, z); u.castShadow = true; grp.add(u); };
+    for (let x = -Lp / 2 + 10; x < Lp / 2; x += 22) if ((x / 22 | 0) % 2) urn(x + 7.4, -6.35);
+    const plateTex = (lines, bg, fg, w = 512, h = 160) => { const c = T.canvas(w, h), g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, w, h); g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+      lines.forEach((l, i) => { g.font = `${i ? 600 : 800} ${i ? h * .2 : h * .3}px Arial`; g.fillText(l, w / 2, h * (lines.length === 1 ? .5 : .36 + i * .36)); }); return T.toTex(c, { wrap: false }); };
+    const plate = (tex, w, h, x, y, z, ry = 0) => { const m = std({ map: tex, roughness: .5 }), b = new THREE.Mesh(new THREE.BoxGeometry(w, h, .04), [this.mats.white, this.mats.white, this.mats.white, this.mats.white, m, m]); b.position.set(x, y, z); b.rotation.y = ry; grp.add(b); return b; };
+    // smoking spot (место для курения), a short walk from the canopy
+    const sx = cl / 2 + 7;
+    if (sx < Lp / 2 - 4) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 2.3, 8), this.mats.steelGrey); post.position.set(sx, 2.05, -6.5); grp.add(post);
+      plate(this._smokeSign || (this._smokeSign = plateTex(['МЕСТО ДЛЯ КУРЕНИЯ', '吸烟处'], '#1d4e9e', '#ffffff')), .9, .3, sx, 3.05, -6.5);
+      urn(sx + .45, -6.2); urn(sx - .5, -6.55);
+    }
+    // a little kiosk: snacks and papers, its window lit
+    const kx = -cl / 2 - 9;
+    if (kx > -Lp / 2 + 4) {
+      const kio = new THREE.Group(); kio.position.set(kx, .9, -6.55); grp.add(kio);
+      const kb = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.4, 1.5), this._kioM || (this._kioM = std({ color: '#e6dfcd', roughness: .7 }))); kb.position.y = 1.2; kb.castShadow = true; kio.add(kb);
+      const kr = new THREE.Mesh(new THREE.BoxGeometry(3.1, .14, 1.8), this.mats.steelGrey); kr.position.y = 2.47; kio.add(kr);
+      const kw = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 1.05), this._kioW || (this._kioW = std({ color: '#2a2418', emissive: '#ffd9a0', emissiveIntensity: .9, roughness: .2 }))); kw.position.set(0, 1.45, .756); kio.add(kw);
+      for (let i = 0; i < 4; i++) { const sh = new THREE.Mesh(new THREE.BoxGeometry(2.2, .03, .3), this.mats.white); sh.position.set(0, 1.05 + i * .27, .6); kio.add(sh); for (let j = 0; j < 7; j++) { const it = new THREE.Mesh(new THREE.BoxGeometry(.18, .14 + (hash(i, j, st.km) * .08), .1), std({ color: ['#c8302c', '#2f6fb3', '#e8c23a', '#3a8a4a', '#eee'][(hash(j, i) * 5) | 0], roughness: .6 })); it.position.set(-.95 + j * .32, 1.13 + i * .27, .62); kio.add(it); } }
+      const ks = new THREE.Mesh(new THREE.PlaneGeometry(2.6, .36), std({ map: this._kioSign || (this._kioSign = plateTex(['ПРОДУКТЫ · ПРЕССА'], '#b3262b', '#ffffff', 512, 72)), roughness: .5, emissive: '#ffffff', emissiveMap: this._kioSign, emissiveIntensity: .25 })); ks.position.set(0, 2.18, .757); kio.add(ks);
+      const ledge = new THREE.Mesh(new THREE.BoxGeometry(2.6, .05, .3), this.mats.steelGrey); ledge.position.set(0, .9, .88); kio.add(ledge);
+    }
+    // track numbers on every other canopy column, facing each track
+    const putT = this._putT || (this._putT = [1, 2].map(n => plateTex([`${n} ПУТЬ`], '#ffffff', '#1d4e9e', 256, 96)));
+    for (let x = -cl / 2 + 3, i = 0; x <= cl / 2 - 3; x += 9, i++) if (i % 2 === 0) { plate(putT[0], .55, .2, x, 3.25, -4.55); plate(putT[1], .55, .2, x, 3.25, -4.85, Math.PI); }
     // station building
     const bw = big ? 70 : 24, bh = big ? 14 : 7.5;
     const wallCol = ['#e8d9a8', '#f1e4c8', '#d9b28a', '#e9e6dc', '#c9d6c2'][(hash(st.km, 3) * 5) | 0];

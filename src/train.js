@@ -7,7 +7,7 @@ import * as T from './tex.js';
 const std = o => new THREE.MeshStandardMaterial(o);
 const RB = (w, h, d, r, seg = 3) => new RoundedBoxGeometry(w, h, d, seg, r);
 const merge = l => mergeGeometries(l.map(g => g.index ? g.toNonIndexed() : g), false);
-const COACH = 24.5, GAP = .9;
+const COACH = 24.5, GAP = .9, DOOR_W = .95, DOOR_Y0 = 1.1, DOOR_Y1 = 3.2;
 
 let M = null;
 function mats() {
@@ -27,6 +27,12 @@ function mats() {
     step: std({ color: '#3b3e43', metalness: .6, roughness: .55 }),
     rail: std({ color: '#c9ccd0', metalness: .9, roughness: .25 }),
     plate: std({ map: plateTex(), roughness: .45 }),
+    doorPanel: std({ color: '#8f969d', roughness: .4, metalness: .5 }),
+    vWall: std({ color: '#d3cfc4', roughness: .6, emissive: '#8a7350', emissiveIntensity: .75 }),
+    vFloor: std({ color: '#4a4c4f', roughness: .9, emissive: '#3a2f20', emissiveIntensity: .7 }),
+    vDoor: std({ color: '#a7a9a6', roughness: .45, metalness: .3, emissive: '#5c4c34', emissiveIntensity: .7 }),
+    vGlow: std({ color: '#222', emissive: '#ffe2b0', emissiveIntensity: 1.1 }),
+    vLamp: std({ color: '#fff', emissive: '#fff1d2', emissiveIntensity: 2.2 }),
   };
   // passenger windows: dark glass by day, warm cabin glow behind it at night / in tunnels
   M.win = [0, 1, 2, 3].map(v => std({ color: '#0e151b', roughness: .06, metalness: .55, envMapIntensity: 1.4, emissive: '#ffffff', emissiveMap: winTex(v), emissiveIntensity: 0 }));
@@ -74,6 +80,13 @@ function coach(kind, i, windowsPerSide = 9) {
   const liv = T.livery(kind === 'lastochka' ? 'lastochka' : kind === 'sapsan' ? 'sapsan' : 'coach');
   const body = new THREE.Mesh(RB(COACH, 3.0, 3.12, .28, 4), [std({ map: liv, roughness: .35, metalness: .25 })]);
   body.material = std({ map: liv, roughness: .35, metalness: .25 });
+  // real door openings: the shell is cut away behind each door (the doors and a lit vestibule fill the hole)
+  body.material.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vShell;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvShell = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vShell;').replace('void main() {', `void main() {
+      if (abs(vShell.z) > 1.2 && abs(abs(vShell.x) - ${(COACH / 2 - 1.1).toFixed(3)}) < ${(DOOR_W / 2).toFixed(3)} && vShell.y > ${(DOOR_Y0 - 2.55).toFixed(3)} && vShell.y < ${(DOOR_Y1 - 2.55).toFixed(3)}) discard;`);
+  };
+  body.material.customProgramCacheKey = () => 'coach-door-holes';
   body.position.y = 2.55; g.add(body);
   // roof
   const roof = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 2.6, COACH - .4, 24, 1, false, Math.PI / 2 - .62, 1.24), m.roof); roof.geometry.rotateZ(Math.PI / 2); roof.position.set(0, 4.05 - 2.6 + .03, 0); roof.scale.set(1, 1, 1); g.add(roof);
@@ -88,11 +101,15 @@ function coach(kind, i, windowsPerSide = 9) {
       const f = new THREE.Mesh(RB(1.25, wh + .1, .04, .12), m.frame); f.position.set(x, wy, sd * 1.545); g.add(f);
     }
     for (const dx of [-COACH / 2 + 1.1, COACH / 2 - 1.1]) {
-      const door = new THREE.Group(); door.position.set(dx, 0, sd * 1.565); g.add(door);
-      const panel = new THREE.Mesh(RB(.95, 2.1, .05, .05), std({ color: '#8f969d', roughness: .4, metalness: .5 })); panel.position.y = 2.15; door.add(panel);
-      const glass = new THREE.Mesh(RB(.5, .6, .06, .05), m.glass); glass.position.set(0, 2.7, sd * .012); door.add(glass);
-      const handle = new THREE.Mesh(new THREE.BoxGeometry(.025, .23, .025), std({ color: '#d8dadd', roughness: .3, metalness: .8 })); handle.position.set(.34, 2.2, sd * .045); door.add(handle);
-      doors.push({ group: door, x: dx, dir: Math.sign(dx) });
+      // classic coaches: the door swings inward into the vestibule; EMUs (Сапсан, Ласточка): a plug door slides along the side
+      const swing = kind === 'coach', hs = Math.sign(dx), door = new THREE.Group(); g.add(door);
+      const off = swing ? -hs * DOOR_W / 2 : 0;
+      door.position.set(swing ? dx + hs * DOOR_W / 2 : dx, 0, sd * 1.565);
+      const panel = new THREE.Mesh(RB(DOOR_W, DOOR_Y1 - DOOR_Y0, .05, .05), m.doorPanel); panel.position.set(off, (DOOR_Y0 + DOOR_Y1) / 2, 0); door.add(panel);
+      const glass = new THREE.Mesh(RB(.5, .6, .06, .05), m.glass); glass.position.set(off, 2.7, sd * .012); door.add(glass);
+      const handle = new THREE.Mesh(new THREE.BoxGeometry(.025, .23, .025), m.rail); handle.position.set(swing ? -hs * (DOOR_W - .13) : .34, 2.2, sd * .045); door.add(handle);
+      doors.push({ group: door, x: door.position.x, dir: -hs, sd, swing, ang: -sd * hs * 1.62 });   // plug doors slide toward the middle, never past the coach end
+      g.add(vestibule(dx, sd));
     }
   }
   const under = new THREE.Mesh(new THREE.BoxGeometry(COACH - 7, .6, 2.6), m.under); under.position.y = 1.0; g.add(under);
@@ -246,6 +263,23 @@ function emuHead(kind, dir) {
 }
 
 // our train. myCar = index of the coach the passenger is in (its centre will be at x=0)
+// behind an open door: the lit end vestibule of the coach (floor, walls, the inner door), so the way in is plain to see from the platform
+function vestibule(dx, sd) {
+  const m = mats(), v = new THREE.Group(), D = 1.05, W = DOOR_W + .06, H = DOOR_Y1 - DOOR_Y0, cy = (DOOR_Y0 + DOOR_Y1) / 2, inz = -sd;
+  v.position.set(dx, 0, sd * 1.5);
+  const box = (w, h, d, x, y, z, mt) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mt); b.position.set(x, y, z); v.add(b); return b; };
+  box(W, .05, D, 0, DOOR_Y0 - .02, inz * D / 2, m.vFloor);                       // ribbed rubber floor
+  box(W, .05, D, 0, DOOR_Y1 + .03, inz * D / 2, m.vWall);                        // ceiling
+  for (const sx of [-1, 1]) box(.03, H + .1, D, sx * W / 2, cy, inz * D / 2, m.vWall);
+  box(W, H + .1, .03, 0, cy, inz * D, m.vWall);                                   // the far wall…
+  box(.68, 1.95, .02, 0, DOOR_Y0 + .99, inz * (D - .03), m.vDoor);               // …with the door into the corridor
+  box(.36, .5, .025, 0, 2.62, inz * (D - .045), m.vGlow);                       // its window, the corridor lit behind
+  box(.36, .025, .16, 0, DOOR_Y1 - .01, inz * .45, m.vLamp);                     // ceiling lamp
+  box(W - .1, .1, .03, 0, DOOR_Y0 + .06, inz * (D - .02), m.step);              // kick plate
+  v.traverse(o => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; } });
+  return v;
+}
+
 export function buildTrain(trainType, cls) {
   const g = new THREE.Group(); g.name = 'train';
   const wheels = [], doors = []; let x = 0;
@@ -270,7 +304,11 @@ export function buildTrain(trainType, cls) {
   cars.forEach((c, i) => { c.position.x = centers[i] + shift; g.add(c); wheels.push(...c.userData.wheels); doors.push(...(c.userData.doors || [])); });
   g.userData.frontX = shift; g.userData.rearX = cursor + shift;
   g.userData.update = (dt, speed) => { const a = speed * dt / .48; wheels.forEach(w => { if (w.userData.spoke) w.rotation.z -= a; else w.rotation.y -= a; }); };
-  g.userData.setDoors = open => { const k = THREE.MathUtils.clamp(open, 0, 1); doors.forEach(d => { d.group.position.x = d.x + d.dir * .88 * k; }); };
+  // only the platform side (−z) opens; swing doors turn in on their hinge, plug doors step out and slide
+  g.userData.setDoors = open => {
+    const k = THREE.MathUtils.clamp(open, 0, 1), e = k * k * (3 - 2 * k);
+    doors.forEach(d => { const kk = d.sd < 0 ? e : 0; if (d.swing) d.group.rotation.y = d.ang * kk; else { d.group.position.x = d.x + d.dir * .9 * Math.max(0, kk * 1.1 - .1); d.group.position.z = d.sd * (1.565 + .06 * Math.min(1, kk * 6)); } });
+  };
   return g;
 }
 
