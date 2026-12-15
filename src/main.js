@@ -348,7 +348,7 @@ function act(k) {
   sound.init();
   if (k === 'k') { blindT = blindT > .5 ? 0 : 1; sound.blind && sound.blind(); }
   else if (k === 't') { if (!walk) drinkTea(); }
-  else if (k === 'e') { if (plat) { if (plat.near) boardAgain(); else if (plat.nearV) openStall(); else if (plat.nearT) openTransfer(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
+  else if (k === 'e') { if (plat) { if (plat.near) boardAgain(); else if (plat.nearV) openStall(); else if (plat.nearT) openTransfer(); else if (plat.nearU) openUnderpass(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
   else if (k === 'shift') { if (plat) sub('', plat.near ? '按 E 回到车上' : '你在站台上——走回车门口按 E 上车', 2.5); else toggleWalk(); }
   else if (k === 'p') openPlanner();
   else if (k === 'f') cycleTS();
@@ -1590,13 +1590,14 @@ function platTick(dt) {
   const fx = -Math.sin(plat.yaw), fz = -Math.cos(plat.yaw), rx = Math.cos(plat.yaw), rz = -Math.sin(plat.yaw);
   const tx = (fx * f + rx * sd) * 1.35, tz = (fz * f + rz * sd) * 1.35;
   plat.vel.x += (tx - plat.vel.x) * Math.min(1, dt * 8); plat.vel.z += (tz - plat.vel.z) * Math.min(1, dt * 8);
-  plat.x = clamp(plat.x + plat.vel.x * dt, PLAT_DOOR.x - 16, PLAT_DOOR.x + 16); plat.z = clamp(plat.z + plat.vel.z * dt, -7.1, -2.45);
+  plat.x = clamp(plat.x + plat.vel.x * dt, PLAT_DOOR.x - 16, PLAT_DOOR.x + 16); { const pk = plat.pk || 0, c = platZ(pk); plat.z = clamp(plat.z + plat.vel.z * dt, pk ? c - 2.45 : -7.1, pk ? c + 2.45 : -2.45); }
   const sp = Math.hypot(plat.vel.x, plat.vel.z); plat.bob += dt * sp * 5.2;
   if (sp > .3 && Math.floor(plat.bob / Math.PI) !== Math.floor((plat.bob - dt * sp * 5.2) / Math.PI)) sound.step(.45);
-  const near = Math.abs(plat.x - PLAT_DOOR.x) < 1.3 && plat.z > -3.6;
+  const near = !plat.pk && Math.abs(plat.x - PLAT_DOOR.x) < 1.3 && plat.z > -3.6;
   plat.nearV = !near && !!vendor && Math.hypot(plat.x - vendor.front.x, plat.z - vendor.front.z) < 1.1;
-  plat.nearT = !near && !plat.nearV && nearFarTrain();
-  const hs = near ? 'E 回到车上' : plat.nearV ? 'E 跟大妈买点吃的' : plat.nearT ? `E 换乘这趟车（开往 ${farTrain.d.b.zh}）` : '';
+  plat.tr = !near && !plat.nearV ? nearFarTrain() : null; plat.nearT = !!plat.tr;
+  plat.nearU = !near && !plat.nearV && !plat.nearT ? nearUnderpass() : null;
+  const hs = near ? 'E 回到车上' : plat.nearV ? 'E 跟大妈买点吃的' : plat.nearT ? `E 换乘这趟车（${plat.tr.k + 1} 道 · 开往 ${plat.tr.d.b.zh}）` : plat.nearU ? 'E 走地下通道去别的站台' : '';
   if (hs !== plat.hintS) { plat.hintS = hs; $('#walkHint').textContent = hs; $('#walkHint').classList.toggle('on', !!hs); }
   plat.near = near;
 }
@@ -1885,7 +1886,7 @@ function rideTick(dt) {
   // oncoming freight
   if (speed > 8 && ride.t > ride.nextFreight && !freight && !world.eventsIn(dist - 1500, dist + 2500).some(e => e.type === 'tunnel' || e.type === 'bridge')) spawnFreight(world.eventsIn(dist - 1800, dist + 3200).some(e => e.type === 'station') ? (Math.random() < .55 ? 'emu' : 'coach') : undefined);
   // standing at a station: now and then a train runs through on the far track (never while one stands there)
-  { const h = stopNow(); if (h && !freight && !farTrain && ride.farSeen && ride.farSeen.has(h.pt.st.id) && h.left / xs() > 25 && ride.t > (ride.nextPass || 0)) { ride.nextPass = ride.t + (90 + Math.random() * 240) * xs(); if (Math.random() < .5) spawnFreight(Math.random() < .5 ? 'emu' : 'coach', 900 + Math.random() * 700); } }
+  { const h = stopNow(); if (h && !freight && !farTrains.some(f => f.k === 0) && ride.farSeen && ride.farSeen.has(h.pt.st.id) && h.left / xs() > 25 && ride.t > (ride.nextPass || 0)) { ride.nextPass = ride.t + (90 + Math.random() * 240) * xs(); if (Math.random() < .5) spawnFreight(Math.random() < .5 ? 'emu' : 'coach', 900 + Math.random() * 700); } }
   if (ride.t > ride.nextFreight && freight) ride.nextFreight = ride.t + 30;
   // spoon clinks
   if (speed > 5 && Math.random() < dt * .08) sound.spoon();
@@ -1906,7 +1907,7 @@ function bendCars(g) {
   }
 }
 // ---------------- passenger trains standing on the far track: some stops have one, you can walk across the platform and change to it ----------------
-let farTrain = null;
+let farTrains = [], underpass = null;
 function transferDests(here) {
   const car = CAR(S.car), out = [];
   for (const a of LINES.flatMap(l => l.stations.filter(s => s.name === here.name))) for (const b of a.line.stations) {
@@ -1915,24 +1916,69 @@ function transferDests(here) {
   }
   return out;
 }
+const trackZ = k => -9.4 - 9.4 * k;                 // standing tracks: 0 = behind platform 1, 1 = behind platform 2, …
+const platZ = k => k === 0 ? -4.7 : -9.4 - 4.7 - (k - 1) * 9.4;   // platform centres (0 = ours)
+const stEvent = () => world.eventsIn(dist - 400, dist + 400).find(e => e.type === 'station');
 function farTrainTick(dt) {
-  if (farTrain) { farTrain.g.position.x -= speed * dt; if (farTrain.g.position.x < -1500 || !ride) { scene.remove(farTrain.g); farTrain = null; } }
-  const h = ride && stage === 'riding' ? stopNow() : null; if (!h || farTrain || freight) return;
+  if (farTrains.length) for (const f of farTrains.slice()) { f.g.position.x -= speed * dt; if (f.g.position.x < -1500 || !ride) { scene.remove(f.g); farTrains.splice(farTrains.indexOf(f), 1); } }
+  if (underpass && (!ride || !stopNow())) { scene.remove(underpass.g); underpass = null; }
+  const h = ride && stage === 'riding' ? stopNow() : null; if (!h || freight) return;
   ride.farSeen = ride.farSeen || new Set(); const key = h.pt.st.id; if (ride.farSeen.has(key)) return; ride.farSeen.add(key);
-  if (Math.random() > (h.pt.st.major ? .7 : .45)) return;                       // not every station: completely random
-  const ds = transferDests(h.pt.st); if (!ds.length) return;
-  const d = ds[(Math.random() * ds.length) | 0], seat = S.car === 'seat';
-  const g = buildTrain(seat ? d.r.line.trainDay : 'night', seat ? 'seat' : 'kupe'); g.rotation.y = Math.PI;
-  const e = world.eventsIn(dist - 400, dist + 400).find(e => e.type === 'station');
-  const cx = (e ? e.x - dist : PLAT_DOOR.x) + (g.userData.frontX + g.userData.rearX) / 2;
-  g.position.set(cx, 0, -4.1); scene.add(g); bendCars(g); g.userData.setDoors && g.userData.setDoors(1);
-  const half = (g.userData.frontX - g.userData.rearX) / 2;
-  farTrain = { g, d, half, here: h.pt.st };
-  sub('', `对面站台停着一趟${seat ? d.r.line.trainDay : '长途'}列车，开往${d.b.zh}——想换乘可以下车走过去`, 5);
+  const e = stEvent(), np = (e && e.np) || 0;
+  if (np) buildUnderpass(np);
+  // completely random: often nothing, sometimes one train, at a big station now and then every track is full
+  const r = Math.random(), want = np === 0 ? (r < (h.pt.st.major ? .6 : .4) ? 1 : 0) : r < .2 ? 0 : r < .55 ? 1 : r < .85 ? 2 : np + 1;
+  const ds = transferDests(h.pt.st).sort(() => Math.random() - .5), tracks = [...Array(np + 1).keys()].sort(() => Math.random() - .5), seat = S.car === 'seat', used = new Set();
+  for (let n = 0; n < Math.min(want, np + 1); n++) {
+    const d = ds.find(x => !used.has(x.b.id)) || ds[n % Math.max(1, ds.length)]; if (!d) break; used.add(d.b.id);
+    const k = tracks[n], g = buildTrain(seat ? d.r.line.trainDay : 'night', seat ? 'seat' : 'kupe'); g.rotation.y = Math.PI;
+    const cx = (e ? e.x - dist : PLAT_DOOR.x) + (g.userData.frontX + g.userData.rearX) / 2 + (Math.random() - .5) * 30;
+    g.position.set(cx, 0, k === 0 ? -4.1 : trackZ(k)); scene.add(g); if (k === 0) bendCars(g); g.userData.setDoors && g.userData.setDoors(1);
+    farTrains.push({ g, d, k, half: (g.userData.frontX - g.userData.rearX) / 2, here: h.pt.st });
+  }
+  if (farTrains.length) sub('', farTrains.length === 1 ? `${farTrains[0].k + 1} 道停着一趟开往${farTrains[0].d.b.zh}的列车——想换乘可以下车走过去` : `站上停着 ${farTrains.length} 趟列车：` + farTrains.map(f => `${f.k + 1} 道去${f.d.b.zh}`).join('，') + (np ? '。去别的站台走地下通道' : ''), 6);
 }
-function nearFarTrain() { return !!(farTrain && plat && plat.z < -6.4 && Math.abs(plat.x - farTrain.g.position.x) < farTrain.half - 3); }
+// the underpass: a glass pavilion with stairs down on every platform, next to where my car stops
+function buildUnderpass(np) {
+  const g = new THREE.Group(); scene.add(g); const ex = PLAT_DOOR.x - 7, ents = [];
+  const glass = new THREE.MeshStandardMaterial({ color: '#9fb4c0', roughness: .1, metalness: .3, transparent: true, opacity: .35 }), frame = new THREE.MeshStandardMaterial({ color: '#3d6b4a', roughness: .5, metalness: .4 });
+  const sc = T.canvas(256, 64), sx = sc.getContext('2d'); sx.fillStyle = '#1d4f9a'; sx.fillRect(0, 0, 256, 64); sx.fillStyle = '#fff'; sx.font = '700 30px Arial'; sx.textAlign = 'center'; sx.fillText('⇩ ПЕРЕХОД', 128, 42);
+  const st = new THREE.CanvasTexture(sc); st.colorSpace = THREE.SRGBColorSpace; const signM = new THREE.MeshStandardMaterial({ map: st, emissive: '#ffffff', emissiveMap: st, emissiveIntensity: .5 });
+  for (let k = 0; k <= np; k++) {
+    const z = platZ(k), p = new THREE.Group(); p.position.set(ex, PLAT_Y, z); g.add(p);
+    const b = (w, h, d, m, x, y, zz) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, zz); o.castShadow = true; p.add(o); return o; };
+    b(3.2, .08, 1.9, frame, 0, 2.3, 0); for (const sd of [-1, 1]) b(3.2, 2.2, .05, glass, 0, 1.15, sd * .92); b(.05, 2.2, 1.9, glass, -1.6, 1.15, 0);
+    for (let i = 0; i < 6; i++) b(.32, .05, 1.7, new THREE.MeshStandardMaterial({ color: '#8a8a86', roughness: .8 }), 1.3 - i * .38, -.05 - i * .18, 0);
+    const sg = new THREE.Mesh(new THREE.PlaneGeometry(1.4, .35), signM); sg.position.set(1.62, 2.05, 0); sg.rotation.y = Math.PI / 2; p.add(sg);
+    ents.push({ k, x: ex + 2.0, z });
+  }
+  underpass = { g, ents, np };
+}
+function nearFarTrain() {
+  if (!plat || !farTrains.length) return null;
+  const k = plat.pk || 0, edge = platZ(k) - 2.9;                 // trains stand on the far side of each platform
+  if (plat.z > edge + .75) return null;
+  return farTrains.find(f => f.k === k && Math.abs(plat.x - f.g.position.x) < f.half - 3) || null;
+}
+function nearUnderpass() { if (!underpass || !plat) return null; return underpass.ents.find(en => en.k === (plat.pk || 0) && Math.abs(plat.x - en.x) < 1.2 && Math.abs(plat.z - en.z) < 1.3) || null; }
+function openUnderpass() {
+  const u = underpass; if (!u || !plat) return;
+  const dlg = $('#dlgMenu'), here = plat.pk || 0;
+  $('#mT').textContent = '地下通道 · Переход'; $('#mRu').textContent = 'К платформам'; $('#mPts').textContent = `★ ${Math.floor(S.pts)}`;
+  $('#mNote').textContent = '从地下通道走到别的站台。回自己的车要回到 1 号站台的车门口。';
+  $('#mGrid').innerHTML = u.ents.filter(en => en.k !== here).map(en => { const t = farTrains.filter(f => f.k === en.k || f.k === en.k - 1); return `<button class="dish" data-k="${en.k}"><span class="p free">${en.k + 1} 号站台</span><span class="e">🚉</span><div class="zh">去 ${en.k + 1} 号站台</div><div class="d">${en.k === 0 ? '你的列车停在这里' : t.length ? '旁边：' + t.map(f => `${f.k + 1} 道去${f.d.b.zh}`).join('，') : '旁边没有车'}</div></button>`; }).join('');
+  $('#mNo').textContent = '不去了';
+  const done = () => { dlg.onclose = null; dlg.oncancel = null; if (dlg.open) dlg.close(); $('#mNo').textContent = '不用了，谢谢'; };
+  $('#mGrid').querySelectorAll('.dish').forEach(b => b.onclick = () => {
+    const k = +b.dataset.k, en = u.ents.find(x => x.k === k); done();
+    fade(true); sound.step(.8);
+    setTimeout(() => { if (!plat) { fade(false); return; } plat.pk = k; plat.x = en.x - 1.4; plat.z = en.z; plat.yaw = Math.PI / 2; fade(false); sound.step(.7); sub('', `到了 ${k + 1} 号站台` + (k ? '。回车上要从地下通道回 1 号站台' : ''), 3.5); }, 900);
+  });
+  $('#mNo').onclick = done; dlg.oncancel = e => { e.preventDefault(); done(); };
+  dlg.showModal();
+}
 function openTransfer() {
-  const f = farTrain; if (!f || !plat) return;
+  const f = plat && plat.tr; if (!f || !plat) return;
   const dlg = $('#dlgMenu'), d = f.d, car = CAR(S.car), mins = Math.round(d.r.sec / 60);
   $('#mT').textContent = `换乘 · 开往 ${d.b.zh}`; $('#mRu').textContent = `${d.a.name.replace(/ \(.+\)/, '')} → ${d.b.name.replace(/ \(.+\)/, '')}`; $('#mPts').textContent = `★ ${Math.floor(S.pts)}`;
   $('#mNote').textContent = `这一段坐到这里就结束（已经拿到的里程积分都算数，没有到站奖励），然后从 ${f.here.zh} 坐这趟车出发。`;
@@ -1948,7 +1994,7 @@ function doTransfer(f) {
   fade(true); sound.step(.8);
   setTimeout(() => {
     if (!ride) { fade(false); return; }
-    if (farTrain) { scene.remove(farTrain.g); farTrain = null; }
+    for (const t of farTrains) scene.remove(t.g); farTrains = [];
     ride.awayNote = `在 ${f.here.zh} 换乘去 ${d.b.zh}`;
     finishRide(false); if ($('#dlgRes').open) $('#dlgRes').close();
     S.line = d.a.line.id; S.at = d.a.id; S.from = d.a.id; S.to = d.b.id; save(); fillSelects(); refreshPreview();
@@ -2306,4 +2352,4 @@ async function boot() {
 setTimeout(boot, 50);
 
 // debug hooks
-window.__rzd = { farZ, openTransfer, get farTrain() { return farTrain; }, get freight() { return freight; }, spawnFreight, passThrough, layoutCars, dinerOrder, sitDine, endDine, openStall, consist, cur, get visit() { return visit; }, get dineOrder() { return dineOrder; }, get vendor() { return vendor; }, get stage() { return stage; }, get train() { return train; }, getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, get cig() { return cig; }, cigStart: () => cigStart(), act: k => act(k), askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
+window.__rzd = { farZ, openTransfer, openUnderpass, get farTrains() { return farTrains; }, get underpass() { return underpass; }, get freight() { return freight; }, spawnFreight, passThrough, layoutCars, dinerOrder, sitDine, endDine, openStall, consist, cur, get visit() { return visit; }, get dineOrder() { return dineOrder; }, get vendor() { return vendor; }, get stage() { return stage; }, get train() { return train; }, getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, get cig() { return cig; }, cigStart: () => cigStart(), act: k => act(k), askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
