@@ -97,6 +97,16 @@ export class Sound {
   beep(ok = true) { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, ok ? 1760 : 420, .12, .06, 'square'); if (ok) this.tone(t + .13, 2350, .1, .05, 'square'); }
   knock() { if (!this.ready) return; for (let i = 0; i < 3; i++) { const t = this.ac.currentTime + i * .22; this.burst(t, .09, 220, 2, .5, 'bandpass', this.master, this.brown); } }
   doorSlide() { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, .7, 500, .5, .15, 'bandpass', this.master, this.white); this.tone(t + .65, 90, .15, .08, 'sine'); }
+  // breathy noise with a slow swell (inhale / exhale / a lighter's flame)
+  breath(t0, dur, freq, q, gain, att = .35) {
+    const ac = this.ac, s = ac.createBufferSource(); s.buffer = this.white; const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+    const g = ac.createGain(); g.gain.setValueAtTime(.0001, t0); g.gain.linearRampToValueAtTime(gain, t0 + dur * att); g.gain.linearRampToValueAtTime(.0001, t0 + dur);
+    s.connect(f); f.connect(g); g.connect(this.master); s.start(t0, Math.random() * 2, dur + .05);
+  }
+  lighter() { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, .09, 2600, 1.6, .05, 'bandpass', this.master, this.white); this.burst(t + .05, .04, 5200, 3, .06, 'bandpass', this.master, this.white); this.breath(t + .07, 1.0, 420, .5, .03, .08); }
+  inhale(dur = 1.5) { if (!this.ready) return; const t = this.ac.currentTime; this.breath(t, dur, 1300, .8, .028, .7); for (let i = 0; i < 9; i++) this.burst(t + .15 + Math.random() * dur * .8, .018, 3800 + Math.random() * 2500, 5, .018 + Math.random() * .012, 'bandpass', this.master, this.white); }
+  exhale(dur = 1.5) { if (!this.ready) return; const t = this.ac.currentTime; this.breath(t, dur, 700, .6, .04, .15); }
+  ashTap() { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, .03, 900, 3, .012, 'bandpass', this.master, this.white); }
   sip() { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, .45, 900, 1.2, .05, 'bandpass', this.master, this.white); this.burst(t + .5, .35, 700, 1.4, .035, 'bandpass', this.master, this.white); this.tone(t + .95, 260, .12, .02, 'sine'); }
   clink() { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, 2300, .18, .02, 'sine'); this.tone(t + .01, 3700, .12, .01, 'sine'); this.burst(t, .05, 1800, 2, .06, 'bandpass', this.master, this.white); }
   snore(far = .5) { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, 1.3, 180, 3, .05 * far, 'lowpass', this.master, this.brown); this.burst(t + 1.6, 1.0, 260, 2, .025 * far, 'lowpass', this.master, this.brown); }

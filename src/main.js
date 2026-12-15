@@ -351,11 +351,12 @@ function act(k) {
   else if (k === 'c') collectMeal();
   else if (k === 'm') orderMeal();
   else if (k === 'z') toggleSleep();
+  else if (k === 'x') { if (plat) cigStart(); else if (ride && stage === 'riding' && view === 'cabin') sub('Курение в поезде запрещено.', '车厢和连接处都禁止吸烟。停站时起身（Shift）走到车门口，下到站台上才能抽', 4); }
 }
 addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return;
   const k = e.key === 'Shift' ? (e.repeat ? '' : 'shift') : (e.key || '').toLowerCase();
-  if (k === 'shift' || (k.length === 1 && 'ktepcmz'.includes(k))) act(k);
+  if (k === 'shift' || (k.length === 1 && 'ktepcmzx'.includes(k))) act(k);
   if (e.key === '1') setView('cabin'); if (e.key === '2') setView('outside'); if (e.key === '3') setView('map');
 });
 
@@ -804,7 +805,7 @@ function touchCtx() {
   if (!(TOUCH || lastPT !== 'mouse') || ml.on) return '';
   if (!ride || !(stage === 'riding' || stage === 'arrived') || view !== 'cabin' || document.querySelector('dialog[open]') || $('#map').classList.contains('on')) return '';
   if (scn && (scn.cam || !scn.inside)) return '';
-  if (plat) return 'plat|' + (plat.near ? 1 : 0);
+  if (plat) return 'plat|' + (plat.near ? 1 : 0) + (cig ? 1 : 0);
   if (walk) return walk.k >= 1 && walk.dir > 0 ? 'walk|' + (walk.hintS || '') : '';
   if (ride.sleep) return 'sleep';
   return 'seat|' + (eating ? 1 : 0) + (blindT > .5 ? 1 : 0) + (foods.some(f => f.eat.left() > 0) ? 1 : 0);
@@ -822,7 +823,7 @@ function touchTick() {
       + tBtn('k', '🪟', arg[1] === '1' ? '拉开窗帘' : '拉上窗帘', 'K') + tBtn('z', ...TB.z);
   } else if (kind === 'sleep') html = tBtn('z', '☀️', '起床', 'Z', 'big');
   else if (kind === 'walk') html = (arg ? tBtn('e', '👆', arg.replace(/^E( \/ Shift)? /, ''), 'E', 'big') : '') + tBtn('shift', '🪑', '回座位', '⇧');
-  else if (kind === 'plat') html = arg === '1' ? tBtn('e', '🚪', '回到车上', 'E', 'big') : '';
+  else if (kind === 'plat') html = (arg[0] === '1' ? tBtn('e', '🚪', '回到车上', 'E', 'big') : '') + tBtn('x', '🚬', arg[1] === '1' ? '掐灭' : '抽一根', 'X');
   dock.innerHTML = html; dock.classList.toggle('on', !!html);
   dock.querySelectorAll('button').forEach(b => b.onclick = () => act(b.dataset.k));
   const stick = kind === 'walk' || kind === 'plat';
@@ -1302,23 +1303,24 @@ function stepOut() {
     plat = { x: PLAT_DOOR.x - .3, z: -2.75, yaw: -.55, pitch: -.04, vel: new THREE.Vector3(), bob: 0, st: h.pt.st, warned: false, hintS: '' };
     $('#platUI').classList.add('on'); $('#platN').textContent = h.pt.st.zh;
     applyVisibility(); fade(false);
-    sub(`Станция ${h.pt.st.name.replace(/ \(.+\)/, '')}.`, `你下到了 ${h.pt.st.zh} 站的站台。发车前回到车门口按 E 上车，不然列车会开走`, 6);
+    sub(`Станция ${h.pt.st.name.replace(/ \(.+\)/, '')}.`, `你下到了 ${h.pt.st.zh} 站的站台。想抽烟可以按 X（只限站台）。发车前回到车门口按 E 上车，不然列车会开走`, 6);
   }, 500);
 }
 function boardAgain() {
   if (!plat) return;
+  const hadCig = !!cig;
   fade(true); sound.step(.8);
   setTimeout(() => {
     leavePlatform();
     if (ride && stage === 'riding') {
       toggleWalk();
       if (walk) { const d = walk.geo.spots.door; walk.k = 1; walk.pos.set(d.x, 0, d.z); walk.yaw = Math.PI / 2 + .3; walk.pitch = -.05; }
-      sub('С возвращением в вагон!', '回到车上了。Shift 回座位', 3);
+      sub('С возвращением в вагон!', hadCig ? '上车前把烟掐了（车厢里禁止吸烟）。Shift 回座位' : '回到车上了。Shift 回座位', 3);
     }
     fade(false);
   }, 500);
 }
-function leavePlatform() { plat = null; $('#platUI').classList.remove('on'); $('#walkHint').classList.remove('on'); applyVisibility(); }
+function leavePlatform() { cigReset(); for (const s of puffs) { s.visible = false; s.userData.t = 9; } plat = null; $('#platUI').classList.remove('on'); $('#walkHint').classList.remove('on'); applyVisibility(); }
 function platTick(dt) {
   if (!plat) return;
   if (!ride || stage !== 'riding') { leavePlatform(); return; }
@@ -1331,7 +1333,7 @@ function platTick(dt) {
   }
   const left = Math.ceil(h.left / XS);
   $('#platT').textContent = left > 90 ? `停站还有 ${Math.round(left / 60)} 分钟` : `${left} 秒后发车`;
-  if (left <= 30 && !plat.warned) { plat.warned = true; sub('Поезд скоро отправится!', '还有 30 秒发车，快回车上！', 4); }
+  if (left <= 30 && !plat.warned) { plat.warned = true; sub('Поезд скоро отправится!', cig ? '还有 30 秒发车——掐了烟快回车上！' : '还有 30 秒发车，快回车上！', 4); }
   // walk on the platform
   const f = clamp((keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - pad.y, -1, 1), sd = clamp((keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + pad.x, -1, 1);
   const fx = -Math.sin(plat.yaw), fz = -Math.cos(plat.yaw), rx = Math.cos(plat.yaw), rz = -Math.sin(plat.yaw);
@@ -1347,9 +1349,180 @@ function platTick(dt) {
 function platCamera(dt) {
   const sp = Math.min(1, Math.hypot(plat.vel.x, plat.vel.z) / 1.35);
   camera.position.set(plat.x, PLAT_Y + 1.62 + Math.sin(plat.bob * 2) * .022 * sp, plat.z);
-  camera.rotation.set(plat.pitch, plat.yaw, Math.sin(plat.bob) * .004 * sp, 'YXZ');
+  camera.rotation.set(plat.pitch + (cig ? cig.tilt : 0), plat.yaw, Math.sin(plat.bob) * .004 * sp, 'YXZ');
   camera.fov += (look.fov - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix();
+  camera.updateMatrixWorld(); cigTick(dt);
 }
+// ---------------- a cigarette on the platform (X): only out here, never in the car; no points, just the moment ----------------
+// Built and drawn in camera space: the rig follows the camera, the hand moves between poses. Smoke lives in the world and stays behind.
+let cig = null, cigRig = null;
+const CIG = { R: .0039, F: .024, P: .06 };                  // radius, filter, tobacco length (m)
+const _cq = new THREE.Quaternion(), _cm = new THREE.Matrix4(), _cx = new THREE.Vector3(), _cy = new THREE.Vector3(), _cz = new THREE.Vector3();
+function hdr(r, g, b) { return new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b) }); }
+function buildCigRig() {
+  const rig = new THREE.Group(); rig.visible = false; scene.add(rig);
+  // the hand: cigarette along local +X (tip side = back of the hand), fingers along +Y, side by side along Z
+  const hand = new THREE.Group(); rig.add(hand);
+  // (no hand drawn: like the glass and the cutlery elsewhere, things simply float where the hand would hold them)
+  // the cigarette: along +X from the filter end
+  const cg = new THREE.Group(); cg.position.set(-.028, .02, 0); hand.add(cg);
+  const cyl = (r, len, mat) => { const g = new THREE.CylinderGeometry(r, r, len, 14, 1); g.rotateZ(-Math.PI / 2); g.translate(len / 2, 0, 0); return new THREE.Mesh(g, mat); };
+  const filter = cyl(CIG.R, CIG.F, new THREE.MeshStandardMaterial({ color: '#c98b52', roughness: .7 })); cg.add(filter);
+  const ring = cyl(CIG.R * 1.01, .0012, new THREE.MeshStandardMaterial({ color: '#cdb06a', roughness: .35, metalness: .6 })); ring.position.x = CIG.F - .0014; cg.add(ring);
+  const paper = cyl(CIG.R, 1, new THREE.MeshStandardMaterial({ color: '#f3f0e8', roughness: .82 })); paper.position.x = CIG.F; cg.add(paper);
+  const ember = new THREE.Mesh(new THREE.CylinderGeometry(CIG.R * .98, CIG.R * .9, .0026, 14).rotateZ(-Math.PI / 2), hdr(3, .8, .15)); cg.add(ember);
+  const ash = cyl(CIG.R * .93, 1, new THREE.MeshStandardMaterial({ color: '#9c9994', roughness: 1 })); cg.add(ash);
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: smokeTex(), color: '#ff7a2a', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0 })); halo.scale.setScalar(.022); cg.add(halo);
+  // a cheap plastic lighter (held by the other hand, coming up from below)
+  const lt = new THREE.Group(); lt.visible = false; rig.add(lt);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(.024, .066, .012), new THREE.MeshStandardMaterial({ color: '#b3262b', roughness: .25 })); body.position.y = -.04; lt.add(body);
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(.025, .013, .013), new THREE.MeshStandardMaterial({ color: '#a2a6ab', roughness: .3, metalness: .85 })); hood.position.y = -.0005; lt.add(hood);
+  const flame = new THREE.Group(); flame.position.y = .006; lt.add(flame);
+  const fo = new THREE.Mesh(new THREE.ConeGeometry(.0045, .022, 10).translate(0, .011, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(4.5, 2.2, .5), transparent: true, opacity: .85, depthWrite: false })); flame.add(fo);
+  const fi2 = new THREE.Mesh(new THREE.ConeGeometry(.0022, .009, 8).translate(0, .0045, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(.6, 1.1, 4), transparent: true, opacity: .8, depthWrite: false })); flame.add(fi2);
+  for (const o of [rig]) o.traverse(m => { if (m.isMesh) { m.castShadow = false; m.receiveShadow = false; m.frustumCulled = false; } });
+  return { rig, hand, cg, paper, ember, ash, halo, lt, flame };
+}
+let _smokeTex = null;
+function smokeTex() {
+  if (_smokeTex) return _smokeTex;
+  const c = T.canvas(64, 64), x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 1, 32, 32, 31);
+  g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(.45, 'rgba(255,255,255,.35)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  return _smokeTex = new THREE.CanvasTexture(c);
+}
+// smoke: a pool of soft sprites in the world
+const puffs = [];
+function puff(at, vel, life, s0, s1, op) {
+  if (!puffs.length) for (let i = 0; i < 160; i++) { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: smokeTex(), transparent: true, depthWrite: false, opacity: 0 })); s.visible = false; s.renderOrder = 3; scene.add(s); s.userData = { t: 9, life: 1 }; puffs.push(s); }
+  const s = puffs.reduce((a, b) => (b.userData.t / b.userData.life > a.userData.t / a.userData.life ? b : a));
+  Object.assign(s.userData, { t: 0, life, s0, s1, op, v: vel.clone(), rot: (Math.random() - .5) * .8 });
+  s.position.copy(at); s.material.rotation = Math.random() * 6.28; s.visible = true;
+}
+const cigWind = new THREE.Vector3();
+function puffTick(dt) {
+  const L = .9 - .65 * nightK;                               // smoke isn't lit by itself: darker at night
+  for (const s of puffs) {
+    const u = s.userData; if (u.t >= u.life) { if (s.visible) s.visible = false; continue; }
+    u.t += dt; const k = Math.min(1, u.t / u.life);
+    u.v.multiplyScalar(Math.exp(-dt * 1.6)); u.v.y += dt * .05;                       // a puff slows down, warm smoke rises
+    s.position.addScaledVector(u.v, dt).addScaledVector(cigWind, dt * Math.min(1, u.t * .8));
+    s.scale.setScalar(u.s0 + (u.s1 - u.s0) * Math.sqrt(k));
+    s.material.rotation += u.rot * dt; s.material.color.setScalar(L);
+    s.material.opacity = u.op * Math.min(1, u.t * 6) * (1 - k) * (1 - k);
+  }
+}
+// poses, in camera space: where the filter end sits, where the cigarette points, which way the fingers go
+const POSE = {
+  off: { o: [.2, -.46, -.3], d: [-.6, .25, -.75], up: [.15, 1, .1] },
+  hold: { o: [.075, -.17, -.38], d: [-.62, .3, -.72], up: [.25, 1, .12] },
+  mouth: { o: [.004, -.047, -.05], d: [.2, -.18, -1], up: [-.12, 1, .15], filter: true },
+};
+function poseQ(p, out) {
+  _cx.fromArray(p.d).normalize(); _cy.fromArray(p.up); _cy.addScaledVector(_cx, -_cy.dot(_cx)).normalize(); _cz.crossVectors(_cx, _cy);
+  return out.setFromRotationMatrix(_cm.makeBasis(_cx, _cy, _cz));
+}
+function poseO(p, q, out) {                                     // "mouth" is given by the filter end; turn it into the hand's origin
+  out.fromArray(p.o); if (p.filter) out.add(_cx.set(.028, -.02, 0).applyQuaternion(q)); return out;
+}
+const CIG_SEQ = { raise: .8, light: 2.1, lower: .85, up: .75, drag: 1.5, flick: .45, out: .9 };
+function cigStart() {
+  if (!plat) return;
+  if (cig) { cigOut(false); return; }
+  if (!cigRig) cigRig = buildCigRig();
+  cigRig.paper.scale.x = CIG.P; cigRig.ash.scale.x = .0001;
+  cig = { ph: 'raise', t: 0, burn: 0, ash: 0, lit: 0, glow: 0, drags: 0, hold: 0, tilt: 0, from: null, to: 'mouth', exh: 0, wisp: 0 };
+  const a = Math.random() * 6.28; cigWind.set(Math.cos(a) * .12, 0, Math.sin(a) * .06);
+  cigRig.rig.visible = true; cigFrom('off');
+  sub('', '点上一根。X 掐灭 · 发车前记得回到车上', 3);
+}
+function cigFrom(p) {                                           // start a move from the current pose (or a named one) to cig.to
+  const q = new THREE.Quaternion(), o = new THREE.Vector3();
+  if (typeof p === 'string') { poseQ(POSE[p], q); poseO(POSE[p], q, o); } else { q.copy(cigRig.hand.quaternion); o.copy(cigRig.hand.position); }
+  cig.from = { q, o };
+}
+function cigGo(ph, to) { cig.ph = ph; cig.t = 0; cigFrom(null); if (to) cig.to = to; }
+function cigOut(quiet, why) {
+  if (!cig || cig.ph === 'out') return;
+  cig.why = why || (cig.burn >= 1 ? '抽完了，烟头按灭在站台的垃圾桶里' : '把烟掐了，烟头扔进站台的垃圾桶');
+  if (quiet) { cigReset(); return; }
+  cigRig.lt.visible = false; cigGo('out', 'off');
+}
+function cigReset() { cig = null; if (cigRig) { cigRig.rig.visible = false; cigRig.lt.visible = false; } }
+function cigTick(dt) {
+  if (puffs.length) puffTick(dt);
+  if (!cig) return;
+  if (!plat) { cigReset(); return; }
+  const R = cigRig, c = cig; c.t += dt;
+  R.rig.position.copy(camera.position); R.rig.quaternion.copy(camera.quaternion);
+  const T0 = CIG_SEQ[c.ph] || 1, k = Math.min(1, c.t / T0);
+  // the hand moves along to the target pose
+  const tp = POSE[c.to], tq = poseQ(tp, new THREE.Quaternion()), to = poseO(tp, tq, new THREE.Vector3());
+  const mv = c.ph === 'hold' || c.ph === 'flick' ? 1 : easeIO(Math.min(1, c.t / Math.min(T0, .8)));
+  R.hand.quaternion.copy(c.from.q).slerp(tq, mv); R.hand.position.lerpVectors(c.from.o, to, mv);
+  if (c.ph === 'hold') { R.hand.position.y += Math.sin(NOW * .9) * .003; R.hand.position.x += Math.sin(NOW * .6) * .002; }
+  if (c.ph === 'flick') R.hand.position.y += Math.sin(k * Math.PI * 3) * .008 * (1 - k);
+  // head dips a little for a drag, so the glowing tip is in sight
+  const tiltT = c.ph === 'drag' || c.ph === 'light' || (c.ph === 'up' && k > .4) ? -.13 : 0; c.tilt += (tiltT - c.tilt) * Math.min(1, dt * 3);
+  // burning: the tobacco shortens, ash grows, the ember glows harder while drawing
+  const drawing = (c.ph === 'drag') || (c.ph === 'light' && c.t > .9 && c.t < 1.7);
+  if (c.lit) { const rate = drawing ? .04 : .0012; c.burn = Math.min(1, c.burn + rate * dt); c.ash = Math.min(.016, c.ash + rate * dt * CIG.P * .85); }
+  const glowT = !c.lit ? 0 : drawing ? 1 : .22; c.glow += (glowT - c.glow) * Math.min(1, dt * (drawing ? 5 : 1.6));
+  const fl = 1 + (Math.random() - .5) * (drawing ? .35 : .15);
+  const P = CIG.P * (1 - c.burn) + .0001; R.paper.scale.x = P;
+  const ex = CIG.F + P; R.ember.position.x = ex; R.ember.visible = c.lit > 0;
+  R.ember.material.color.setRGB(1.2 + 8 * c.glow * fl, .25 + 2.2 * c.glow * fl, .05 + .35 * c.glow);
+  R.ash.position.x = ex + .0012; R.ash.scale.x = c.ash + .0001; R.ash.visible = c.ash > .0005;
+  R.halo.position.x = ex + .002; R.halo.material.opacity = c.lit ? (.2 + .45 * c.glow) * (.3 + .7 * nightK) * fl : 0; R.halo.scale.setScalar(.011 + .011 * c.glow);
+  // the thin ribbon of smoke off the tip
+  const tipW = R.cg.localToWorld(_v1.set(ex + .003, 0, 0));
+  if (c.lit && c.ph !== 'out' && (c.wisp -= dt) < 0) { c.wisp = .07 + Math.random() * .05; puff(tipW, _v2.set((Math.random() - .5) * .02, .1 + Math.random() * .05, (Math.random() - .5) * .02), 2.4, .006, .07, .22); }
+  // breathing out: a stream of smoke from the mouth, forward and a bit down
+  if (c.exh > 0) {
+    c.exh -= dt;
+    const m = _v3.set(0, -.075, -.06).applyQuaternion(camera.quaternion).add(camera.position), f = _fw.set(0, -.18, -1).applyQuaternion(camera.quaternion);
+    if (Math.random() < .75) puff(m, f.clone().multiplyScalar(.6 + Math.random() * .45).add(_v2.set((Math.random() - .5) * .14, (Math.random() - .5) * .08, (Math.random() - .5) * .14)), 2.6 + Math.random() * 1.2, .015, .2 + Math.random() * .1, .15 * Math.min(1, c.exh + .3));
+  }
+  // the lighter: up from below, a flick, a flame, back down
+  if (c.ph === 'light') {
+    R.lt.visible = true;
+    const tipL = _v1.set(ex, 0, 0); R.cg.localToWorld(tipL); R.rig.worldToLocal(tipL);   // the tip, in camera space
+    const at = _v2.copy(tipL).add(_v3.set(.004, -.016, .002)), low = _v3.set(.05, -.3, -.2);
+    const u = c.t < .55 ? easeIO(c.t / .55) : c.t < 1.65 ? 1 : 1 - easeIO(Math.min(1, (c.t - 1.65) / .45));
+    R.lt.position.lerpVectors(low, at, u); R.lt.rotation.set(0, 0, .12 - u * .1);
+    const on = c.t > .58 && c.t < 1.62; R.flame.visible = on; if (on) R.flame.scale.set(1, .85 + Math.random() * .35 + (drawing ? .25 : 0), 1);
+    if (!c.clicked && c.t > .56) { c.clicked = true; sound.lighter && sound.lighter(); }
+    if (!c.inh && c.t > .85) { c.inh = true; sound.inhale && sound.inhale(1.0); }
+    if (!c.lit && c.t > 1.05) c.lit = 1;
+  } else R.lt.visible = false;
+  // what comes next
+  if (k < 1 && c.ph !== 'hold') return;
+  if (c.ph === 'raise') cigGo('light');
+  else if (c.ph === 'light') { R.lt.visible = false; cigGo('lower', 'hold'); c.exh = 1.3; sound.exhale && sound.exhale(1.5); c.hold = 4 + Math.random() * 3; }
+  else if (c.ph === 'up') { cigGo('drag'); sound.inhale && sound.inhale(1.4); }
+  else if (c.ph === 'drag') { c.drags++; cigGo('lower', 'hold'); c.exh = 1.2 + Math.random() * .4; sound.exhale && sound.exhale(1.6); c.hold = 9 + Math.random() * 7; }
+  else if (c.ph === 'lower') { cigGo('hold'); c.from = { q: R.hand.quaternion.clone(), o: R.hand.position.clone() }; c.to = 'hold'; }
+  else if (c.ph === 'flick') { cigGo('hold'); c.to = 'hold'; }
+  else if (c.ph === 'hold') {
+    if (c.burn >= 1) { cigOut(false); return; }
+    if (c.ash > .009 && c.t > 1.5 && !c.flicked) {                 // tap the ash off
+      c.flicked = true; cigGo('flick'); c.from = { q: R.hand.quaternion.clone(), o: R.hand.position.clone() }; c.to = 'hold';
+      const a = R.cg.localToWorld(new THREE.Vector3(ex + c.ash / 2, 0, 0)); dropAsh(a, c.ash); c.ash = 0; sound.ashTap && sound.ashTap(); return;
+    }
+    if (c.t > c.hold) { c.flicked = false; cigGo('up', 'mouth'); }
+  }
+  else if (c.ph === 'out') { const w = c.why; cigReset(); if (w) sub('', w, 3); }
+}
+function dropAsh(at, len) {                                     // a little grey crumb falls to the platform and breaks up
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(CIG.R * .9, CIG.R * .9, len, 8), new THREE.MeshStandardMaterial({ color: '#a19e99', roughness: 1, transparent: true }));
+  m.position.copy(at); m.rotation.set(Math.random(), Math.random(), Math.PI / 2); scene.add(m);
+  let vy = 0, t = 0; const t0 = performance.now();
+  const fall = () => { const now = performance.now(), dt = Math.min(.05, (now - (fall.last || t0)) / 1000); fall.last = now; t += dt;
+    if (m.position.y > PLAT_Y + .003) { vy -= 9.8 * dt * .6; m.position.y = Math.max(PLAT_Y + .003, m.position.y + vy * dt); m.position.x += cigWind.x * dt; m.rotation.x += dt * 4; }
+    else { m.scale.multiplyScalar(1 - dt * .8); m.material.opacity = Math.max(0, m.material.opacity - dt * .5); }
+    if (t < 3 && plat) requestAnimationFrame(fall); else { m.removeFromParent(); m.geometry.dispose(); m.material.dispose(); } };
+  requestAnimationFrame(fall);
+}
+
 function startRide() {
   sound.init();
   const r = currentRoute(); if (r.err) return msg(r.err);
@@ -1362,6 +1535,7 @@ function startRide() {
 }
 function abandonRide() { if (!ride) return; scn = null; finishRide(false); }
 function finishRide(arrived) {
+  if (plat) leavePlatform();
   const r = ride.route, car = CAR(ride.car);
   let bonus = 0; if (arrived) { bonus = Math.floor(r.km / 5 * car.mult * PTS_X); award(bonus); }
   const total = Math.round((ride.pts + bonus) * 10) / 10;
@@ -1806,4 +1980,4 @@ async function boot() {
 setTimeout(boot, 50);
 
 // debug hooks
-window.__rzd = { getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
+window.__rzd = { getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, get cig() { return cig; }, cigStart: () => cigStart(), act: k => act(k), askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
