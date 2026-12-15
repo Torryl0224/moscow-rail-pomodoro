@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as T from './tex.js';
+import { bendPatch } from './bend.js';
 
 const std = o => new THREE.MeshStandardMaterial(o);
 const RB = (w, h, d, r, seg = 3) => new RoundedBoxGeometry(w, h, d, seg, r);
@@ -82,6 +83,7 @@ function coach(kind, i, windowsPerSide = 9) {
   body.material = std({ map: liv, roughness: .35, metalness: .25 });
   // real door openings: the shell is cut away behind each door (the doors and a lit vestibule fill the hole)
   body.material.onBeforeCompile = sh => {
+    bendPatch(sh);                     // a custom hook replaces the default one: keep following the curve of the track
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vShell;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvShell = position;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vShell;').replace('void main() {', `void main() {
       if (abs(vShell.z) > 1.2 && abs(abs(vShell.x) - ${(COACH / 2 - 1.1).toFixed(3)}) < ${(DOOR_W / 2).toFixed(3)} && vShell.y > ${(DOOR_Y0 - 2.55).toFixed(3)} && vShell.y < ${(DOOR_Y1 - 2.55).toFixed(3)}) discard;`);
@@ -303,6 +305,7 @@ export function buildTrain(trainType, cls) {
   const shift = -centers[myIdx];
   cars.forEach((c, i) => { c.position.x = centers[i] + shift; g.add(c); wheels.push(...c.userData.wheels); doors.push(...(c.userData.doors || [])); });
   g.userData.frontX = shift; g.userData.rearX = cursor + shift;
+  g.userData.consist = { n: cars.length, my: myIdx, first: cls === 'seat' ? 0 : 1 };
   g.userData.update = (dt, speed) => { const a = speed * dt / .48; wheels.forEach(w => { if (w.userData.spoke) w.rotation.z -= a; else w.rotation.y -= a; }); };
   // only the platform side (−z) opens; swing doors turn in on their hinge, plug doors step out and slide
   g.userData.setDoors = open => {

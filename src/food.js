@@ -545,6 +545,11 @@ export const SNACKS = [
   { id: 'coffee', zh: '罐装咖啡', ru: 'Кофе в банке', price: 15, e: '☕', d: '冰美式，提神', eat: 'drink', bites: 4 },
   { id: 'juice', zh: '苹果汁', ru: 'Сок яблочный', price: 12, e: '🧃', d: '小盒装，带吸管', eat: 'drink', bites: 3 },
   { id: 'sushki', zh: '小面包圈', ru: 'Сушки', price: 8, e: '🥯', d: '配茶的经典小干圈', eat: 'hand', bites: 6 },
+  // sold by the babushkas on the platform
+  { id: 'pirozhki', vendor: true, zh: '卷心菜馅饼', ru: 'Пирожки с капустой', price: 12, e: '🥟', d: '刚炸好的，还热乎，三个一包', eat: 'hand', bites: 6 },
+  { id: 'kartoshka', vendor: true, zh: '莳萝煮土豆', ru: 'Картошка с укропом', price: 15, e: '🥔', d: '一包热土豆，黄油和莳萝', eat: 'hand', bites: 5 },
+  { id: 'vobla', vendor: true, zh: '风干鱼', ru: 'Вобла', price: 18, e: '🐟', d: '伏尔加河的咸干鱼，配啤酒的那种', eat: 'hand', bites: 4 },
+  { id: 'plombir', vendor: true, zh: '华夫筒冰淇淋', ru: 'Пломбир', price: 10, e: '🍦', d: '经典苏联奶油冰淇淋', eat: 'hand', bites: 4 },
 ];
 export function makeSnack(id) {
   seed = 99 + id.length * 13;
@@ -593,6 +598,28 @@ export function makeSnack(id) {
     const s = []; for (let i = 0; i < 6; i++) s.push(mesh(new THREE.TorusGeometry(.014, .0055, 10, 22), std({ map: TX.crust('#d99a48', '#a8662a'), roughness: .5 }), rr(-.03, .03), .028 + i * .002, rr(-.04, .04), g));
     s.forEach(t => t.rotation.x = Math.PI / 2 + rr(-.3, .3));
     piecesPart(E, s, '#d99a48', 1, 'chunk', true);
+  }
+  else if (id === 'pirozhki') {
+    mesh(new THREE.CircleGeometry(.11, 6).rotateX(-Math.PI / 2), std({ color: '#efe6d2', roughness: .9, side: THREE.DoubleSide }), 0, .002, 0, g);
+    const p = []; for (let i = 0; i < 3; i++) { const b = mesh(new THREE.SphereGeometry(.04, 20, 12), std({ map: TX.crust('#d9963e', '#a8622a'), roughness: .6 }), -.045 + i * .045, .018, (i % 2) * .02 - .01, g); b.scale.set(.75, .45, 1.15); b.rotation.y = .3 * (i - 1); p.push(b); }
+    piecesPart(E, p, '#d9963e', 2, 'chunk', true);
+  } else if (id === 'kartoshka') {
+    mesh(new THREE.CylinderGeometry(.075, .06, .03, 24, 1, true), std({ color: '#e9dfc8', roughness: .9, side: THREE.DoubleSide }), 0, .015, 0, g);
+    mesh(new THREE.CircleGeometry(.06, 24).rotateX(-Math.PI / 2), std({ color: '#e9dfc8', roughness: .9 }), 0, .002, 0, g);
+    const p = []; for (let i = 0; i < 5; i++) { const a = i * 1.26; const k = mesh(new THREE.SphereGeometry(.024, 14, 10), std({ color: '#ecd58c', roughness: .55 }), Math.cos(a) * .03, .025 + (i % 2) * .006, Math.sin(a) * .03, g); k.scale.set(1, .8, 1.2); p.push(k);
+      for (let j = 0; j < 4; j++) { const d = mesh(new THREE.BoxGeometry(.006, .002, .003), std({ color: '#3f7a2a' }), rr(-.015, .015), .02, rr(-.015, .015), k); d.rotation.y = rr(0, 3); } }
+    piecesPart(E, p, '#ecd58c', 1, 'chunk', true);
+  } else if (id === 'vobla') {
+    mesh(new THREE.PlaneGeometry(.26, .1).rotateX(-Math.PI / 2), std({ color: '#d8cdb0', roughness: .95 }), 0, .002, 0, g);
+    const fishM = std({ color: '#a98a52', roughness: .45, metalness: .25 }), p = [];
+    for (let i = 0; i < 4; i++) { const s2 = mesh(new THREE.SphereGeometry(.032 - Math.abs(i - 1.2) * .005, 16, 10), fishM, -.075 + i * .045, .018, 0, g); s2.scale.set(1.15, .55, .6); p.push(s2); }
+    const tail = mesh(new THREE.ConeGeometry(.025, .05, 4), fishM, .12, .018, 0, g); tail.rotation.z = Math.PI / 2; tail.scale.z = .3;
+    mesh(new THREE.SphereGeometry(.005, 8, 6), std({ color: '#111' }), -.1, .024, .01, g);
+    piecesPart(E, p, '#c7a26a', 1, 'chunk', true);
+  } else if (id === 'plombir') {
+    const cup = mesh(new THREE.CylinderGeometry(.034, .024, .06, 20, 1, true), std({ map: TX.crust('#d9a858', '#b07a32'), roughness: .7, side: THREE.DoubleSide }), 0, .03, 0, g); void cup;
+    const p = []; for (let i = 0; i < 3; i++) p.push(mesh(new THREE.SphereGeometry(.03 - i * .004, 18, 12), std({ color: '#fbf6ea', roughness: .35 }), 0, .06 + i * .02, 0, g));
+    piecesPart(E, p.reverse(), '#fbf6ea', 1, 'chunk', true);
   }
   g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   return finalize(g, E);

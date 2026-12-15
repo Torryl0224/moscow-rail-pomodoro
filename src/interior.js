@@ -200,7 +200,7 @@ function upperBerth(g, P, x0, x1, z0, z1, y, opts = {}) {
 }
 
 // ===================================================================================
-export function buildInterior(cls) {
+export function buildInterior(cls, opt = {}) {
   const g = new THREE.Group(); g.name = 'interior';
   const P = palette(cls);
   P.trimMat = std({ color: P.trim, metalness: .85, roughness: .3 });
@@ -208,7 +208,7 @@ export function buildInterior(cls) {
   P.sill = std({ color: cls === 'sv' ? '#4a2a15' : cls === 'kupe' ? '#9a7348' : '#e1ddd3', roughness: .4 });
   const ceilMat = std({ color: P.ceiling, roughness: .6, side: THREE.BackSide });
   const lamps = [], dyn = [], windows = [], people = [];
-  const api = { group: g, cls, lamps, windows, people };
+  const api = { group: g, cls, lamps, windows, people, guest: !!opt.guest };
 
   const LEN = cls === 'seat' ? 14 : cls === 'plac' ? 12 : 13, X0 = -LEN / 2 + (cls === 'seat' ? -1 : 0), X1 = X0 + LEN;
   const H = 2.15;
@@ -222,8 +222,7 @@ export function buildInterior(cls) {
   // cornice / luggage-rack line along both walls
   for (const sd of [-1, 1]) box(g, LEN, .06, .05, P.trimMat, (X0 + X1) / 2, H + .02, sd * (HW - .02), { cast: false });
   // end walls
-  // end wall at X1 (the X0 end opens into the vestibule, built once the corridor is known)
-  box(g, .06, 2.5, HW * 2, P.wall, X1, 1.25, 0);
+  // end walls: X0 opens into the vestibule, X1 into the gangway to the next car (both built once the corridor is known)
 
   // ---------- layout by class ----------
   let eye, baseYaw = .38, doorYaw = -1.35, table, doorStand, doorFace, corridor;
@@ -289,6 +288,7 @@ export function buildInterior(cls) {
     for (const w of winsR) windows.push(windowAt(g, 1, (w.x0 + w.x1) / 2, w.x1 - w.x0, w.y0, w.y1, P, { noSill: cls === 'plac' }));
     for (const sd of [-1, 1]) box(g, LEN, .55, .03, P.panel, (X0 + X1) / 2, .32, sd * (HW - .015), { cast: false });
     const myBay = Math.floor(nb / 2), sv = cls === 'sv';
+    const tk = Math.min(nb - 2, myBay + 2);              // the boiler stands by bay tk (plac: in place of its side berths; kupe/sv: on the corridor wall after it)
     for (let i = 0; i < nb; i++) {
       const c = bx0 + B * (i + .5), xa = c - B / 2, xb = c + B / 2;
       // partitions (between bays) from window wall to zPart
@@ -333,7 +333,8 @@ export function buildInterior(cls) {
         const door = new THREE.Group(); door.position.set(c, 0, dz + .05); g.add(door);
         rbox(door, doorW, 1.98, .04, .01, P.panel, 0, .99, 0);
         rbox(door, .04, .35, .05, .015, P.trimMat, doorW / 2 - .1, 1.0, -.03);
-        if (i === myBay) {
+        if (i === myBay && opt.guest) { api.door = door; api.doorX = c; api.doorW = doorW; }
+        else if (i === myBay) {
           const mirror = new Reflector(new THREE.PlaneGeometry(doorW - .16, 1.55), { textureWidth: 512, textureHeight: 768, color: 0xc8cccc, clipBias: .003 });
           mirror.position.set(0, 1.1, -.025); mirror.rotation.y = Math.PI; door.add(mirror); api.mirror = mirror;
           api.door = door; api.doorX = c; api.doorW = doorW;
@@ -342,7 +343,8 @@ export function buildInterior(cls) {
         // compartment number plate
         add(g, new THREE.PlaneGeometry(.12, .08), std({ map: numberTex(i + 1), roughness: .5 }), c + doorW / 2 + .15, 1.75, dz + .03, { cast: false });
       } else {
-        // plackart side berths along the corridor (two seats + table that fold into a berth)
+        // plackart side berths along the corridor (two seats + table that fold into a berth); bay tk has the boiler there instead
+        if (i === tk) { titan(g, c, HW - .3, P, -Math.PI / 2); api.titanPos = new THREE.Vector3(c, 0, HW - .3); api.titanTap = new THREE.Vector3(c, 1.27, HW - .56); add(g, new THREE.CylinderGeometry(.015, .015, 2.1, 10), P.trimMat, xa, 1.05, zPart + .02); continue; }
         const sz0 = HW - .54, sz1 = HW - .02, scz = (sz0 + sz1) / 2;
         box(g, B - .1, .33, .5, P.panel, c, .17, scz);
         rbox(g, (B - .55) / 2, .12, .5, .05, P.seat, xa + .05 + (B - .55) / 4, .45, scz);
@@ -382,7 +384,7 @@ export function buildInterior(cls) {
       rbox(g, .9, .16, .04, .02, std({ color: '#222' }), (X0 + X1) / 2 + 2, 2.0, HW - .03);
       add(g, new THREE.PlaneGeometry(.84, .11), disp.mat, (X0 + X1) / 2 + 2, 2.0, HW - .055, { ry: Math.PI, cast: false });
     } else { const disp = infoDisplay(); dyn.push(disp); api.display = disp; rbox(g, .04, .16, .9, .02, std({ color: '#222' }), X1 - .06, 2.0, .6); add(g, new THREE.PlaneGeometry(.84, .11), disp.mat, X1 - .085, 2.0, .6, { ry: -Math.PI / 2, cast: false }); }
-    titan(g, X1 - .45, corrZ, P); api.titanPos = new THREE.Vector3(X1 - .45, 0, corrZ);
+    if (cls !== 'plac') { const tx = bx0 + B * (tk + 1); titan(g, tx, HW - .22, P, -Math.PI / 2, .72); api.titanPos = new THREE.Vector3(tx, 0, HW - .22); api.titanTap = new THREE.Vector3(tx, 1.29, HW - .42); api.titanNarrow = HW - .22 - .15; }
     carEnd(g, X1, corrZ, P);
     // corridor carpet runner
     if (cls !== 'plac') { const cr = add(g, new THREE.PlaneGeometry(LEN, .62), matFrom(T.carpet('#7a1c24', '#1f5d3a'), { rough: .95 }, [LEN / 1.2, 1]), (X0 + X1) / 2, .004, (zPart + HW) / 2, { rx: -Math.PI / 2, cast: false }); cr.material.map.rotation = Math.PI / 2; }
@@ -391,7 +393,9 @@ export function buildInterior(cls) {
   }
 
   buildVestibule(g, X0, corridor.z, P, lamps, api);
+  endDoor(g, X1, corridor.z, P, 1);
   api.X0 = X0; api.X1 = X1;
+  api.gang = { front: { x: api.vest.xa + .5, z: .35 }, back: { x: X1 - .42, z: corridor.z } };
 
   // ---------- my table props ----------
   // explicit layout per class so nothing intersects: laptop in front of me, tea at my right hand,
@@ -407,10 +411,12 @@ export function buildInterior(cls) {
   }
   const V = a => new THREE.Vector3(...a);
   const faceMe = (o) => { o.rotation.y = Math.atan2(eye.x - o.position.x, eye.z - o.position.z); };
+  let cas = null, lap = null;
+  if (!opt.guest) {
   const tg = teaGlass(); tg.position.copy(V(spots.tea)); g.add(tg); api.tea = tg;
-  const cas = cassettePlayer(); cas.group.position.copy(V(spots.cas)); faceMe(cas.group); g.add(cas.group); api.cassette = cas;
+  cas = cassettePlayer(); cas.group.position.copy(V(spots.cas)); faceMe(cas.group); g.add(cas.group); api.cassette = cas;
   // laptop (focus) — screen hinge on the far side, display facing me
-  const lap = laptop(); lap.group.position.copy(V(spots.lap)); faceMe(lap.group); g.add(lap.group); api.laptop = lap;
+  lap = laptop(); lap.group.position.copy(V(spots.lap)); faceMe(lap.group); g.add(lap.group); api.laptop = lap;
   // A grounded two-pin outlet and a flexible charging lead make the laptop feel plugged in.
   // Keep the outlet on the solid lower wall panel, beneath the window sill.
   const outletX = spots.lap[0] - .13, outletZ = -HW + .025, outletY = .43;
@@ -427,6 +433,7 @@ export function buildInterior(cls) {
   add(g, new THREE.CylinderGeometry(.03, .03, .22, 16), new THREE.MeshPhysicalMaterial({ color: '#cfe8f5', roughness: .05, transparent: true, opacity: .55 }), bx, by + .11, bz);
   add(g, new THREE.CylinderGeometry(.031, .031, .06, 16), std({ color: '#1565c0', roughness: .5 }), bx, by + .12, bz);
   add(g, new THREE.CylinderGeometry(.012, .014, .02, 12), std({ color: '#1565c0' }), bx, by + .23, bz);
+  }
   table = V(spots.free);
   api.snack = new THREE.Group(); g.add(api.snack);
 
@@ -452,7 +459,7 @@ export function buildInterior(cls) {
   api.cls = cls; api.eye = eye; api.baseYaw = baseYaw; api.doorYaw = doorYaw; api.table = table; api.doorStand = doorStand; api.doorFace = doorFace; api.corridor = corridor;
   let tAcc = 0;
   api.update = (dt, t, info) => {
-    tAcc += dt; cas.update(dt); lap.update(dt, t, info);
+    tAcc += dt; if (cas) cas.update(dt); if (lap) lap.update(dt, t, info);
     if (tAcc > .05) { dyn.forEach(d => d.draw(info.display || ['РЖД'], tAcc)); tAcc = 0; }
     people.forEach((p, i) => { const base = p.root.userData.pose; });
     // tea surface wobble + spoon tilt with the ride
@@ -464,20 +471,33 @@ export function buildInterior(cls) {
 
 // car-end safety kit + signs: extinguisher, emergency hammer, no-smoking sign, bin, schedule frame
 function carEnd(g, X1, z, P) {
-  const red = std({ color: '#c81e1e', roughness: .35, metalness: .2 });
-  add(g, new THREE.CylinderGeometry(.07, .07, .42, 16), red, X1 - .12, .55, z - .55);
-  add(g, new THREE.CylinderGeometry(.03, .03, .06, 10), std({ color: '#222' }), X1 - .12, .79, z - .55);
-  rbox(g, .03, .18, .1, .01, red, X1 - .045, 1.5, z - .55);
+  // the end wall now has the gangway door at the corridor: extinguisher on the window wall beside it, signs above the door
+  const red = std({ color: '#c81e1e', roughness: .35, metalness: .2 }), ez = HW - .1;
+  add(g, new THREE.CylinderGeometry(.07, .07, .42, 16), red, X1 - .25, .55, ez);
+  add(g, new THREE.CylinderGeometry(.03, .03, .06, 10), std({ color: '#222' }), X1 - .25, .79, ez);
+  rbox(g, .1, .18, .03, .01, red, X1 - .25, 1.5, HW - .03);
+  z = z - .2; X1 = X1 + .001;
   const sg = (draw) => { const c = T.canvas(128, 128), x = c.getContext('2d'); draw(x); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return std({ map: t, roughness: .5 }); };
   const noSmoke = sg(x => { x.fillStyle = '#fff'; x.fillRect(0, 0, 128, 128); x.fillStyle = '#333'; x.fillRect(28, 58, 62, 12); x.fillStyle = '#c33'; x.fillRect(92, 58, 8, 12); x.strokeStyle = '#d00'; x.lineWidth = 10; x.beginPath(); x.arc(64, 64, 50, 0, 7); x.stroke(); x.beginPath(); x.moveTo(29, 29); x.lineTo(99, 99); x.stroke(); });
-  add(g, new THREE.PlaneGeometry(.2, .2), noSmoke, X1 - .035, 1.7, z + .35, { ry: -Math.PI / 2, cast: false });
+  add(g, new THREE.PlaneGeometry(.18, .18), noSmoke, X1 - .035, 2.2, z - .05, { ry: -Math.PI / 2, cast: false });
   const sched = sg(x => { x.fillStyle = '#f4f1e8'; x.fillRect(0, 0, 128, 128); x.fillStyle = '#d71920'; x.fillRect(0, 0, 128, 18); x.fillStyle = '#556'; for (let y = 28; y < 120; y += 9) x.fillRect(8, y, 60 + (y * 7 % 50), 3); });
-  rbox(g, .02, .44, .34, .01, P.trimMat, X1 - .04, 1.45, z + .05); add(g, new THREE.PlaneGeometry(.3, .4), sched, X1 - .052, 1.45, z + .05, { ry: -Math.PI / 2, cast: false });
-  add(g, new THREE.CylinderGeometry(.13, .11, .45, 18), std({ color: '#5a5e64', metalness: .6, roughness: .4 }), X1 - .2, .225, z + .5);
+  void sched;
 }
-function titan(g, x, z, P) {
-  // samovar-style boiler with chrome tap at the car end
-  const grp = new THREE.Group(); grp.position.set(x, 0, z); g.add(grp);
+// an end wall with a gangway door (closed; you go through it to the next car)
+export function endDoor(g, x, cz, P, dir = 1) {
+  const DW = .74, DH = 1.98, zl = cz - DW / 2, zr = cz + DW / 2, paint = P.wall;
+  box(g, .06, 2.5, zl + HW, paint, x, 1.25, (zl - HW) / 2); box(g, .06, 2.5, HW - zr, paint, x, 1.25, (zr + HW) / 2); box(g, .06, 2.5 - DH, DW, paint, x, (2.5 + DH) / 2, cz);
+  for (const z of [zl, zr]) box(g, .09, DH, .03, P.trimMat || std({ color: '#999', metalness: .8, roughness: .3 }), x, DH / 2, z, { cast: false });
+  const glass = std({ color: '#a9bcc8', roughness: .04, metalness: .1, transparent: true, opacity: .16, depthWrite: false });
+  const leaf = doorPanel(DW - .02, DH - .02, [.12, 1.0, DW - .14, 1.78], std({ color: '#c7c2b4', roughness: .45 }), glass, 1);
+  leaf.rotation.y = -dir * Math.PI / 2; leaf.position.set(x - dir * .02, .01, dir > 0 ? zl + .01 : zr - .01); g.add(leaf);
+  // dark rubber bellows seen through the door's window
+  box(g, .02, 2.1, 1.2, std({ color: '#151515', roughness: .9 }), x + dir * .6, 1.05, cz, { cast: false });
+  return leaf;
+}
+function titan(g, x, z, P, ry = 0, sc = 1) {
+  // samovar-style boiler with a chrome tap (its tap points along local −x)
+  const grp = new THREE.Group(); grp.position.set(x, 0, z); grp.rotation.y = ry; grp.scale.set(sc, 1, 1); g.add(grp);   // sc slims it toward the wall
   const steel = std({ color: '#c9ccd0', metalness: .95, roughness: .22 });
   rbox(grp, .4, .55, .45, .03, std({ color: '#7a5a3a', roughness: .5 }), 0, .9, 0);
   add(grp, new THREE.CylinderGeometry(.17, .17, .55, 24), steel, 0, 1.45, 0);
@@ -664,4 +684,105 @@ function vendingMachine() {
   const flap = add(g, new THREE.PlaneGeometry(cw - .04, .18), std({ color: '#333840', roughness: .4, metalness: .5, transparent: true, opacity: .85 }), fx + .006, .3, (z0 + z1) / 2, { ry: Math.PI / 2, cast: false });
   add(g, new THREE.PlaneGeometry(.2, .03), signMat(256, 38, (x, w, h) => { x.fillStyle = '#262a31'; x.fillRect(0, 0, w, h); x.fillStyle = '#ddd'; x.font = '600 22px Arial'; x.textAlign = 'center'; x.fillText('ВЗЯТЬ ТОВАР ▼', w / 2, 27); }), fx + .004, .43, (z0 + z1) / 2, { ry: Math.PI / 2, cast: false });
   return { group: g, slots, drawScreen, flap, bin: new THREE.Vector3(fx - .06, .3, (z0 + z1) / 2) };
+}
+
+// ---------- the restaurant car (вагон-ресторан): 5 tables a side with white cloths and little lamps, a bar counter,
+// an open kitchen with a cook at the stove, and a side passage past the kitchen to the next car ----------
+export function buildDiner() {
+  const g = new THREE.Group(); g.name = 'diner';
+  const LEN = 15, X0 = -7.5, X1 = 7.5, H = 2.15, KX = 3.55, PZ = .95;   // KX: bar counter front; PZ: passage line past the kitchen
+  const wood = T.wood('#7a4a2a', '#5a3218');
+  const P = { wall: std({ map: wood.map, color: '#e3cfae', roughness: .55 }), panel: std({ color: '#5b2f22', roughness: .6 }), trimMat: std({ color: '#c9a24a', metalness: .85, roughness: .3 }), sill: std({ color: '#4a2a15', roughness: .4 }), blindCol: '#7a2034' };
+  const lamps = [], windows = [], people = [];
+  const api = { group: g, cls: 'dining', lamps, windows, people, X0, X1 };
+  add(g, new THREE.PlaneGeometry(LEN, HW * 2), std({ map: T.planks('#4a3222').map, roughness: .8 }), 0, 0, 0, { rx: -Math.PI / 2, cast: false });
+  add(g, new THREE.PlaneGeometry(KX - X0, .9), matFrom(T.carpet('#7a1c24', '#c9a24a'), { rough: .95 }, [(KX - X0) / 1.2, 1]), (X0 + KX) / 2, .004, 0, { rx: -Math.PI / 2, cast: false });
+  const Rr = 3.51, half = Math.asin(HW / Rr), cg = new THREE.CylinderGeometry(Rr, Rr, LEN, 32, 1, true, Math.PI / 2 - half, half * 2); cg.rotateZ(Math.PI / 2);
+  add(g, cg, std({ color: '#efe3c8', roughness: .6, side: THREE.BackSide }), 0, 2.45 - Rr, 0);
+  for (const sd of [-1, 1]) box(g, LEN, .06, .05, P.trimMat, 0, H + .02, sd * (HW - .02), { cast: false });
+  // windows: one per table in the hall, two small ones in the kitchen
+  const tx = []; for (let k = 0; k < 5; k++) tx.push(X0 + 1.25 + k * 1.95);
+  const hallW = tx.map(x => ({ x0: x - .66, x1: x + .66, y0: .86, y1: 1.74, r: .12 }));
+  const kitW = [{ x0: 4.4, x1: 5.3, y0: 1.0, y1: 1.7, r: .1 }, { x0: 6.0, x1: 6.9, y0: 1.0, y1: 1.7, r: .1 }];
+  for (const sd of [-1, 1]) { const ws = hallW.concat(kitW); sideWall(g, sd, X0, X1, H + .05, ws, P.wall); box(g, KX - X0, .62, .03, P.panel, (X0 + KX) / 2, .33, sd * (HW - .015), { cast: false }); for (const w of ws) windows.push(windowAt(g, sd, (w.x0 + w.x1) / 2, w.x1 - w.x0, w.y0, w.y1, P, { noSill: w.y0 > .9 })); for (const w of hallW) curtains(g, sd, (w.x0 + w.x1) / 2, 1.32, w.y0, w.y1, '#7a2034', .6); }
+  // tables, benches facing each other across each table
+  const cloth = std({ color: '#f4f1ea', roughness: .9 }), seatM = std({ color: '#7a2a30', roughness: .55 }), brass = P.trimMat;
+  const shadeM = () => std({ color: '#f6e7c8', emissive: '#ffcf8a', emissiveIntensity: 1.3, roughness: .8, side: THREE.DoubleSide });
+  api.tables = [];
+  tx.forEach((x, ti) => [-1, 1].forEach(sd => {
+    const tz = sd * (HW - .4);
+    rbox(g, .74, .04, .6, .015, cloth, x, .74, tz); box(g, .76, .14, .015, cloth, x, .67, tz - sd * .3, { cast: false });
+    add(g, new THREE.CylinderGeometry(.04, .05, .72, 12), std({ color: '#2a2a2a', metalness: .6, roughness: .4 }), x, .36, tz);
+    add(g, new THREE.CylinderGeometry(.03, .045, .03, 16), brass, x, .775, tz + sd * .2); add(g, new THREE.CylinderGeometry(.007, .007, .2, 8), brass, x, .87, tz + sd * .2);
+    lamps.push(add(g, new THREE.CylinderGeometry(.05, .09, .1, 18, 1, true), shadeM(), x, .99, tz + sd * .2, { cast: false }));
+    add(g, new THREE.CylinderGeometry(.018, .026, .12, 12), std({ color: '#dfe8ef', transparent: true, opacity: .5, roughness: .05 }), x + .2, .82, tz + sd * .17);
+    add(g, new THREE.SphereGeometry(.028, 10, 8), std({ color: ['#c8102e', '#e8c23a', '#f4f1ea'][(ti + (sd > 0 ? 1 : 0)) % 3], roughness: .7 }), x + .2, .9, tz + sd * .17);
+    rbox(g, .06, .08, .035, .01, std({ color: '#c9ccd0', metalness: .9, roughness: .25 }), x - .22, .8, tz + sd * .2);
+    for (const bx of [-1, 1]) { const sx = x + bx * .6; rbox(g, .42, .1, .6, .04, seatM, sx, .45, tz); rbox(g, .09, .58, .6, .04, seatM, sx + bx * .2, .84, tz); box(g, .38, .4, .56, P.panel, sx, .2, tz); }
+    api.tables.push({ n: api.tables.length + 1, x, z: tz, sd, busy: false });
+  }));
+  // diners at some tables
+  const occ = [[0, -1, -1, 'sit'], [1, 1, 1, 'sitphone'], [2, -1, 1, 'sit'], [2, -1, -1, 'sitread'], [4, 1, -1, 'sit']];
+  for (const [ti, sd, bx, pose] of occ) {
+    const T0 = api.tables.find(t => t.x === tx[ti] && t.sd === sd); T0.busy = true;
+    const p = makePerson({ female: (ti + bx) % 2 === 0 }); p.pose(pose, ti * 2 + bx); p.root.position.set(T0.x + bx * .56, 0, T0.z); p.root.rotation.y = bx > 0 ? -Math.PI / 2 : Math.PI / 2; g.add(p.root); people.push(p);
+    const plate = add(g, new THREE.CylinderGeometry(.11, .08, .015, 24), std({ color: '#fbfaf6', roughness: .25 }), T0.x + bx * .17, .768, T0.z); void plate;
+  }
+  // bar counter across the car, leaving the passage at z > .6
+  const ctrW = HW + .6, ctrZ = -HW + ctrW / 2;
+  rbox(g, .5, 1.02, ctrW, .03, std({ map: wood.map, color: '#8a5a3a', roughness: .45 }), KX + .25, .51, ctrZ);
+  rbox(g, .62, .05, ctrW + .06, .02, std({ color: '#2a1a12', roughness: .25, metalness: .1 }), KX + .25, 1.045, ctrZ);
+  box(g, .04, .06, ctrW, brass, KX - .02, .1, ctrZ, { cast: false });
+  const sam = new THREE.Group(); sam.position.set(KX + .25, 1.07, -1.05); g.add(sam);
+  add(sam, new THREE.CylinderGeometry(.1, .14, .07, 20), brass, 0, .035, 0); add(sam, new THREE.SphereGeometry(.15, 20, 14), brass, 0, .22, 0); add(sam, new THREE.CylinderGeometry(.06, .09, .1, 16), brass, 0, .39, 0);
+  add(sam, new THREE.CylinderGeometry(.011, .011, .13, 8), brass, -.18, .15, 0, { rz: Math.PI / 2 }); add(sam, new THREE.SphereGeometry(.026, 10, 8), std({ color: '#111' }), -.25, .15, 0);
+  api.titanTap = new THREE.Vector3(KX + .25 - .25, 1.2, -1.05);
+  add(g, new THREE.BoxGeometry(.36, .26, .5), std({ color: '#cfe3ea', transparent: true, opacity: .22, roughness: .05, depthWrite: false }), KX + .25, 1.2, -.35, { cast: false });
+  for (let i = 0; i < 3; i++) add(g, new THREE.CylinderGeometry(.065, .065, .06, 16), std({ color: ['#f2d8b0', '#5a3320', '#e8b0b8'][i], roughness: .6 }), KX + .25, 1.1, -.52 + i * .17);
+  for (let i = 0; i < 5; i++) add(g, new THREE.CylinderGeometry(.024, .021, .09, 12), std({ color: '#e8f2f6', transparent: true, opacity: .5, roughness: .05 }), KX + .1, 1.115, .05 + i * .06 - .2);
+  // kitchen wall along the passage (glass above 1.1 m so you see the cook), and the end wall with shelves
+  const kz = .5;
+  box(g, X1 - (KX + .5), 1.1, .05, P.panel, (KX + .5 + X1) / 2, .55, kz);
+  add(g, new THREE.PlaneGeometry(X1 - (KX + .5) - .1, .95), std({ color: '#cfe3ea', transparent: true, opacity: .14, roughness: .03, depthWrite: false }), (KX + .5 + X1) / 2, 1.58, kz, { cast: false });
+  box(g, X1 - (KX + .5), .05, .07, brass, (KX + .5 + X1) / 2, 1.1, kz, { cast: false });
+  const steel = std({ color: '#b9bec4', metalness: .85, roughness: .3 });
+  // stove + pans along the kitchen's window side, a worktop, the cold cabinet, shelves with bottles at the end
+  rbox(g, 1.6, .88, .62, .02, steel, 6.0, .44, -HW + .34); box(g, 1.55, .02, .58, std({ color: '#222', roughness: .5 }), 6.0, .89, -HW + .34);
+  const pan = new THREE.Group(); pan.position.set(5.7, .91, -HW + .38); g.add(pan);
+  add(pan, new THREE.CylinderGeometry(.13, .11, .05, 24, 1, true), std({ color: '#2a2a2a', metalness: .7, roughness: .4, side: THREE.DoubleSide }), 0, .03, 0); add(pan, new THREE.CircleGeometry(.11, 24), std({ color: '#2a2a2a', metalness: .7, roughness: .4 }), 0, .006, 0, { rx: -Math.PI / 2 });
+  add(pan, new THREE.CylinderGeometry(.012, .012, .22, 8), std({ color: '#111' }), .22, .04, 0, { rz: Math.PI / 2 });
+  const fry = add(pan, new THREE.CircleGeometry(.09, 20), std({ color: '#c98a3a', roughness: .5 }), 0, .012, 0, { rx: -Math.PI / 2 }); fry.visible = false;
+  add(g, new THREE.CylinderGeometry(.14, .14, .26, 20), steel, 6.35, 1.02, -HW + .38);
+  rbox(g, 1.1, .88, .55, .02, steel, 6.9 - .55, .44, kz - .33);
+  box(g, .5, 1.9, .6, std({ color: '#e8e8e6', roughness: .4, metalness: .2 }), X1 - .3, .95, -HW + .35);
+  for (const y of [1.35, 1.7]) box(g, .9, .025, .25, P.panel, 5.0, y, -HW + .14);
+  for (let i = 0; i < 6; i++) add(g, new THREE.CylinderGeometry(.03, .03, .18, 10), std({ color: ['#2f5a3a', '#7a2a1a', '#d9c27a'][i % 3], roughness: .2 }), 4.65 + i * .13, 1.455, -HW + .14);
+  // the cook at the stove, the waitress by the counter
+  const cook = makePerson({ female: false }); cook.pose('stand', 0); cook.root.position.set(5.75, 0, -HW + .95); cook.root.rotation.y = Math.PI; g.add(cook.root); people.push(cook);
+  const capM = std({ color: '#ffffff', roughness: .8 }); const cap = add(g, new THREE.CylinderGeometry(.1, .09, .16, 16), capM, 5.75, 1.83, -HW + .95); void cap;
+  const wait = makePerson({ female: true }); wait.pose('stand', 1); wait.root.position.set(KX + .85, 0, -.55); wait.root.rotation.y = -Math.PI / 2; g.add(wait.root); people.push(wait);
+  // menu board above the counter
+  const menu = T.canvas(512, 320), mx = menu.getContext('2d'); mx.fillStyle = '#1d2a22'; mx.fillRect(0, 0, 512, 320); mx.strokeStyle = '#c9a24a'; mx.lineWidth = 6; mx.strokeRect(8, 8, 496, 304);
+  mx.fillStyle = '#f2e6c8'; mx.font = '700 42px Georgia'; mx.textAlign = 'center'; mx.fillText('РЕСТОРАН', 256, 58); mx.font = '500 25px Georgia';
+  [['Борщ со сметаной', '350'], ['Пельмени', '420'], ['Котлета с пюре', '450'], ['Блины', '250'], ['Чай / Кофе', '60']].forEach(([a, b], i) => { mx.textAlign = 'left'; mx.fillText(a, 34, 108 + i * 42); mx.textAlign = 'right'; mx.fillText(b + ' ₽', 478, 108 + i * 42); });
+  const mt = new THREE.CanvasTexture(menu); mt.colorSpace = THREE.SRGBColorSpace;
+  add(g, new THREE.PlaneGeometry(.8, .5), std({ map: mt, roughness: .7 }), KX + .02, 1.82, -.55, { ry: -Math.PI / 2, cast: false });
+  box(g, .04, .62, .9, P.panel, KX + .04, 1.82, -.55, { cast: false });
+  // gangway doors: hall end at the aisle, kitchen end at the passage
+  endDoor(g, X0, 0, P, -1); endDoor(g, X1, PZ, P, 1);
+  // ceiling lights
+  for (let x = X0 + 1; x < X1; x += 2.1) lamps.push(rbox(g, .6, .04, .28, .02, std({ color: '#fff', emissive: '#ffd59a', emissiveIntensity: 1.4 }), x, 2.31, x > KX ? -.3 : 0, { cast: false }));
+  const pls = [-5, -1.5, 2, 5.6].map(x => { const l = new THREE.PointLight('#ffb867', 0, 8, 2); l.position.set(x, 2.1, 0); g.add(l); return l; });
+  api.setLights = (k) => {
+    const v = Math.max(k, .3);
+    pls.forEach(l => l.intensity = 4.2 * v);
+    lamps.forEach(l => { l.material.emissiveIntensity = (l.userData.base ?? (l.userData.base = l.material.emissiveIntensity)) * (.35 + v * .65); });
+  };
+  api.setLights(.9);
+  api.corridor = { z: 0 }; api.KX = KX; api.PZ = PZ;
+  api.counter = { x: KX - .42, z: -.35 };
+  api.gang = { front: { x: X0 + .45, z: 0 }, back: { x: X1 - .45, z: PZ } };
+  api.cook = cook; api.pan = pan; api.fry = fry; api.wait = wait;
+  api.update = (dt, t) => { const c = api.cooking; cook.root.rotation.y = Math.PI + (c ? Math.sin(t * 2.3) * .15 : 0); pan.position.x = 5.7 + (c ? Math.sin(t * 9) * .012 : 0); fry.visible = !!c; };
+  return api;
 }

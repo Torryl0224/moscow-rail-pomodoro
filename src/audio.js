@@ -120,6 +120,7 @@ export class Sound {
   crunch() { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < 5; i++) this.burst(t + i * .05, .04, 2600 + Math.random() * 1500, 1.5, .05, 'bandpass', this.master, this.white); }
   scrape() { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, 3100 + Math.random() * 500, .12, .006, 'sine'); this.burst(t, .14, 3600, 4, .012, 'bandpass', this.master, this.white); }
   wrapper() { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < 8; i++) this.burst(t + i * .06 + Math.random() * .03, .05, 3500 + Math.random() * 3000, 1, .03, 'highpass', this.master, this.white); }
+  sizzle(dur = 3) { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < dur * 14; i++) this.burst(t + i / 14 + Math.random() * .05, .05 + Math.random() * .09, 4500 + Math.random() * 3500, 1.4, .01 + Math.random() * .012, 'highpass', this.master, this.white); }
   spoon() { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, 4200 + Math.random() * 800, .25, .012, 'sine'); this.tone(t + .03, 6100, .15, .006, 'sine'); }
   brake(on) {
     if (!this.ready) return;
