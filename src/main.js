@@ -14,10 +14,12 @@ import { buildTrain, makeFreight, setTrainLights } from './train.js';
 import { makePerson, tray, scanner, teaGlass } from './people.js';
 import { Sound, say } from './audio.js';
 import { makeDish, makeUtensil, makeMorsel, addLeftovers, SNACKS, makeSnack } from './food.js';
-import { Planner, PT, fmtHM, blockAt, nextBlock } from './planner.js';
+import { Planner, PT, fmtHM, blockAt, nextBlock, autoPlan } from './planner.js';
 
 const $ = s => document.querySelector(s), QP = new URLSearchParams(location.search);
 const XS = Math.max(1, +QP.get('x') || 1);              // debug time acceleration
+let TS = 1;                                               // player fast-forward: 1× / 10× / 60× (back to 1× near every stop)
+const xs = () => XS * TS;
 const FLOOR = 1.33;                                       // car floor above rail top
 const TRAIN_NAME = { okt: 'Красная стрела', trs: 'Россия', mur: 'Арктика', sev: 'Поморье', gor: 'Нижегородец', yug: 'Тихий Дон', bel: 'Смоленск' };
 
@@ -148,8 +150,8 @@ function updateSky(dt) {
   let alt, d;
   if (S.light === 'day') { alt = .7; d = -1.0; } else if (S.light === 'dusk') { alt = .07; d = -1.3; } else if (S.light === 'night') { alt = -.35; d = 0; }
   else {
-    let date = new Date(Date.now() + (XS > 1 ? rideT * 0 : 0));
-    if (QP.get('clock')) { const [h, m] = QP.get('clock').split(':').map(Number); date = new Date(); date.setHours(h, m + (performance.now() / 60000) * XS, 0); }
+    let date = ride && ride.clock0 != null ? gameDate() : new Date();
+    if (!ride && QP.get('clock')) { const [h, m] = QP.get('clock').split(':').map(Number); date = new Date(); date.setHours(h, m + (performance.now() / 60000) * XS, 0); }
     if (S.light === 'local') date = new Date(date.getTime() - date.getTimezoneOffset() * 60000 - g.lon / 15 * 3600000);
     const sp = sunPos(date, g.lat, g.lon); alt = sp.alt; d = (sp.az + Math.PI) - head - curveAt(r, dist).th;
   }
@@ -348,6 +350,7 @@ function act(k) {
   else if (k === 'e') { if (plat) { if (plat.near) boardAgain(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
   else if (k === 'shift') { if (plat) sub('', plat.near ? '按 E 回到车上' : '你在站台上——走回车门口按 E 上车', 2.5); else toggleWalk(); }
   else if (k === 'p') openPlanner();
+  else if (k === 'f') cycleTS();
   else if (k === 'c') collectMeal();
   else if (k === 'm') orderMeal();
   else if (k === 'z') toggleSleep();
@@ -356,7 +359,7 @@ function act(k) {
 addEventListener('keydown', e => {
   if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return;
   const k = e.key === 'Shift' ? (e.repeat ? '' : 'shift') : (e.key || '').toLowerCase();
-  if (k === 'shift' || (k.length === 1 && 'ktepcmzx'.includes(k))) act(k);
+  if (k === 'shift' || (k.length === 1 && 'ktepcmzxf'.includes(k))) act(k);
   if (e.key === '1') setView('cabin'); if (e.key === '2') setView('outside'); if (e.key === '3') setView('map');
 });
 
@@ -374,10 +377,21 @@ function applyVisibility() {
 document.querySelectorAll('#views button[data-v]').forEach(b => b.onclick = () => { sound.init(); setView(b.dataset.v); });
 $('#fs').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); };
 
-// ---------------- pomodoro ----------------
-function phaseAt(t) { const F = S.focus * 60, B = S.brk * 60, c = F + B, k = Math.floor(t / c), r = t - k * c; return r < F ? { ph: 'focus', left: F - r, k, total: F } : { ph: 'break', left: c - r, k, total: B }; }
+// ---------------- points & time ----------------
 const fmt = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : String(m).padStart(2, '0')) + ':' + String(ss).padStart(2, '0'); };
 const PTS_X = 5;                                          // earning multiplier (all sources)
+const KM_PTS = PTS_X / 5;                                 // ★ per km ridden (× the car class multiplier)
+function payKm(km) { if (!ride) return 0; const due = Math.floor(km / 5) * 5, paid = ride.kmPaid || 0; if (due <= paid) return 0; const n = Math.round((due - paid) * KM_PTS * CAR(ride.car).mult * 10) / 10; ride.kmPaid = due; ride.pts = Math.round((ride.pts + n) * 10) / 10; award(n); return n; }
+function setTS(v, why) {
+  v = [1, 10, 60].includes(v) ? v : 1; if (TS === v) return; TS = v;
+  const b = $('#tsBtn'); if (b) { b.textContent = `⏩ ${v}×`; b.classList.toggle('on', v > 1); }
+  if (why === 'stop') sub('', '快到站了，时间恢复正常速度', 3); else if (why !== 'quiet') sub('', v === 1 ? '时间恢复正常速度' : `时间快进 ${v}×（快到站会自动恢复 1×）`, 3);
+}
+function cycleTS() {
+  if (!ride || stage !== 'riding') { sub('', '上车开起来以后才能快进', 2.5); return; }
+  if (plat) { sub('', '在站台上不能快进——先回到车上', 2.5); return; }
+  setTS(TS === 1 ? 10 : TS === 10 ? 60 : 1);
+}
 function award(n, why) { S.pts = Math.round((S.pts + n) * 10) / 10; save(); updateUI(); if (why) sub(`+${n} ★`, why, 3); }
 
 // ---------------- scripted scenes ----------------
@@ -544,7 +558,7 @@ function lapAside(on) {
   const tgt = on ? L.userData.home.clone().addScaledVector(towardMe(), -.17) : L.userData.home;
   setTimeout(() => { if (interior && interior.laptop.group === L) moveTo(L, interior.group, tgt, L.quaternion, 1.1, .015); }, on ? 700 : 300);
 }
-const lapWant = () => (lapOut || (walk && walk.k > .5) || (ride && ride.sleep) || (ride && planMode() && planMode() !== 'focus')) ? 0 : 1;
+const lapWant = () => (lapOut || (walk && walk.k > .5) || (ride && ride.sleep) || (ride && planMode() === 'read')) ? 0 : 1;
 const BOWL = { borsch: 1, solyanka: 1, porridge: 1 };
 function restPose(f) {
   // the utensil lies on the plate (in the bowl for soup), handle toward my right hand
@@ -622,7 +636,7 @@ function finishFood(f) {
       if (f.knife) { const p2 = interior.group.worldToLocal(d.localToWorld(_v1.set(.055, .021, .015))); moveTo(f.knife, interior.group, p2, q, .8, .03); }
     }
     sub('Спасибо, было очень вкусно!', '吃完了。乘务员过一会儿会来收餐盘（也可以按 C 叫她）', 5);
-    if (ride) ride.collectAt = ride.t + 150 * XS;
+    if (ride) ride.collectAt = ride.t + 150 * xs();
   } else {
     sub('', `${(SNACKS.find(s => s.id === d.userData.snack) || {}).zh || '零食'}吃完了，包装纸收进了垃圾袋`, 3.5);
     setTimeout(() => { d.removeFromParent(); if (f.utensil) f.utensil.removeFromParent(); const i = foods.indexOf(f); if (i >= 0) foods.splice(i, 1); if (!foods.some(x => x.kind === 'meal')) lapAside(false); }, 2500);
@@ -887,7 +901,7 @@ function useTitan() {
   if (h.R && h.R.obj.userData.snack === 'noodles' && !h.R.obj.userData.wet) {
     walk.busy = true; sound.pour(3); sub('', '往泡面里加开水……', 3);
     let n = 0; const iv = setInterval(() => { steamPuff(tap); if (++n > 10) { clearInterval(iv); } }, 280);
-    setTimeout(() => { if (!walk) return; h.R.obj.userData.addWater(); h.R.obj.userData.readyAt = performance.now() + 180000 / XS; walk.busy = false; sub('', '盖上盖子，泡 3 分钟就能吃了', 4); }, 3000);
+    setTimeout(() => { if (!walk) return; h.R.obj.userData.addWater(); h.R.obj.userData.readyAt = performance.now() + 180000 / xs(); walk.busy = false; sub('', '盖上盖子，泡 3 分钟就能吃了', 4); }, 3000);
     return;
   }
   if (!h.L) { sub('', interior.tea && interior.tea.userData.level >= .5 ? '杯子里还有茶。喝到一半以下再起身，会顺手带上杯子来续水' : '杯子留在座位上了', 4); return; }
@@ -980,41 +994,37 @@ function planCtx() {
   const r = ride ? ride.route : currentRoute();
   const dep = ride ? ride.clock0 : Math.ceil(clockMin()), dur = r.sec / 60;
   const stations = r.pts.map(p => ({ zh: p.st.zh, name: p.st.name, t: dep + p.t / 60, stop: p.stop, dwell: p.dwell / 60, major: p.st.major }));
-  return { key: routeKey(r), title: `${r.a.zh} → ${r.b.zh}`, dep, dur, stations, now: ride ? absMin() : null, focus: S.focus, brk: S.brk, line: r.line.color };
+  return { key: routeKey(r), title: `${r.a.zh} → ${r.b.zh}`, dep, dur, stations, now: ride ? absMin() : null, line: r.line.color };
 }
+// the day on board runs itself: an automatic routine built from the timetable (meals, scenery, a nap, reading, platform walks)
+let routineCache = null;
 function planBlocks() {
-  if (!S.plan) return null;
-  const r = ride ? ride.route : currentRoute(); if (!r || r.err || S.plan.key !== routeKey(r)) return null;
-  if (ride ? S.plan.date !== ride.date : S.plan.date !== todayStr()) return null;
-  return S.plan.blocks;
+  const r = ride ? ride.route : currentRoute(); if (!r || r.err) return null;
+  const c = planCtx(), key = routeKey(r) + '@' + Math.round(c.dep);
+  if (!routineCache || routineCache.key !== key) routineCache = { key, blocks: autoPlan(c) };
+  return routineCache.blocks;
 }
-const planner = new Planner({
-  ctx: planCtx,
-  load: () => planBlocks(),
-  save: blocks => { const r = ride ? ride.route : currentRoute(); S.plan = { key: routeKey(r), date: ride ? ride.date : todayStr(), blocks }; save(); updatePlanBtn(); },
-  onClose: () => { if (ride) ride.planCur = undefined; },
-});
+const planner = new Planner({ ctx: planCtx, load: () => planBlocks(), save: () => {}, readOnly: true });
 function openPlanner() {
   const r = ride ? ride.route : currentRoute(); if (!r || r.err) return;
   if (document.querySelector('dialog[open]')) return;
   sound.init(); planner.open();
 }
 function planMode() { const B = planBlocks(); if (!B || !B.length || !ride) return null; const b = blockAt(B, absMin()); return b ? b.type : 'free'; }
-function updatePlanBtn() { const B = planBlocks(); $('#planBtn').textContent = B && B.length ? `🗓 旅途日程（${B.length} 项）· 编辑` : '🗓 规划这段旅途的日程'; }
+function updatePlanBtn() { const B = planBlocks(); $('#planBtn').textContent = B && B.length ? `🗓 看看这段旅途的作息（${B.length} 项）` : '🗓 旅途作息'; }
 function planTick() {
   const B = planBlocks(); if (!B || !B.length) return;
   const m = absMin(), cur = blockAt(B, m), id = cur ? cur.id : null;
   if (id !== ride.planCur) {
     const first = ride.planCur === undefined, prev = B.find(b => b.id === ride.planCur);
     ride.planCur = id;
-    if (prev && prev.done == null && m >= prev.e && (prev.type === 'focus' || prev.type === 'read' || prev.tasks.length)) askDone(prev);
+    void prev;
     if (cur) {
       const p = PT[cur.type]; sound.chime();
-      sub(first ? 'Расписание на сегодня' : p.ru, `日程 · ${p.ico} ${p.zh}${cur.title ? '「' + cur.title + '」' : ''} · 到 ${fmtHM(cur.e)}` + (cur.tasks.length ? ` · 要做：${cur.tasks.filter(t => !t.done).map(t => t.t).slice(0, 2).join('、')}` : ''), 7);
+      sub(first ? 'Расписание на сегодня' : p.ru, `作息 · ${p.ico} ${p.zh}${cur.title ? '「' + cur.title + '」' : ''} · 到 ${fmtHM(cur.e)}` + (cur.tasks.length ? ` · 要做：${cur.tasks.filter(t => !t.done).map(t => t.t).slice(0, 2).join('、')}` : ''), 7);
       if (cur.type === 'view') blindT = 0;
       if (cur.type === 'nap' && !ride.sleep && !walk && !plat && !scn) { ride.napUntil = cur.e; setSleep(true, 'nap'); }
-      if (cur.type === 'focus' && eating) sub('', '专注时间到了——吃完这口再开始也行', 4);
-    } else if (!first) sub('', '日程：现在是自由时间', 3);
+    } else if (!first) sub('', '作息：现在是自由时间', 3);
   }
   if (ride.nap && (!cur || cur.type !== 'nap')) setSleep(false, 'napEnd');
 }
@@ -1046,11 +1056,9 @@ function planReview() {
   const end = absMin(), past = B.filter(b => b.s < end);
   if (!past.length) return '';
   const mins = t => past.filter(b => b.type === t).reduce((s, b) => s + Math.min(b.e, end) - b.s, 0);
-  const tasks = past.flatMap(b => b.tasks), tdone = tasks.filter(t => t.done).length, ok = past.filter(b => b.done === true).length, asked = past.filter(b => b.done != null).length;
-  return `<div class="rev"><h4>🗓 今天的旅途日程回顾</h4>
-    <div class="revs"><span>💻 专注 <b>${Math.round(mins('focus') / 6) / 10} 小时</b></span><span>📖 阅读 <b>${Math.round(mins('read'))} 分</b></span><span>🌲 看风景 <b>${Math.round(mins('view'))} 分</b></span><span>😴 午睡 <b>${Math.round(mins('nap'))} 分</b></span></div>
-    <div>按计划完成 <b>${ok}/${asked || past.length}</b> 段${tasks.length ? ` · 任务 <b>${tdone}/${tasks.length}</b>` : ''}</div>
-    <div class="revl">${past.map(b => `<div>${fmtHM(b.s)} ${PT[b.type].ico} ${(b.title || PT[b.type].zh).replace(/</g, '&lt;')} ${b.done === true ? '✅' : b.done === false ? '⏸' : ''}${b.tasks.length ? ` <i>${b.tasks.filter(t => t.done).length}/${b.tasks.length}</i>` : ''}</div>`).join('')}</div></div>`;
+  return `<div class="rev"><h4>🗓 这一路的作息</h4>
+    <div class="revs"><span>☕ 自由 <b>${Math.round(mins('free'))} 分</b></span><span>📖 阅读 <b>${Math.round(mins('read'))} 分</b></span><span>🌲 看风景 <b>${Math.round(mins('view'))} 分</b></span><span>😴 午睡 <b>${Math.round(mins('nap'))} 分</b></span></div>
+    <div class="revl">${past.map(b => `<div>${fmtHM(b.s)} ${PT[b.type].ico} ${(b.title || PT[b.type].zh).replace(/</g, '&lt;')}</div>`).join('')}</div></div>`;
 }
 
 // ---------------- where I am: you can only leave from the station you're at (change lines within the same city) ----------------
@@ -1072,13 +1080,13 @@ function setSleep(on, why) {
     if (drink) { interior.tea.position.copy(drink.home); interior.tea.quaternion.copy(drink.q0); drink = null; }
     if (eating) stopEating(true);
     blindT = 1; ride.dim = true; look.yaw = 0; look.pitch = -.05; ride.nap = why === 'nap';
-    if (why === 'nap') sub('Тихий час.', '日程：午睡时间，拉下窗帘躺一会儿', 5);
-    else if (why !== 'key') sub('Спокойной ночи. Подъём в семь утра.', '晚安。早上 7 点叫你起床，番茄钟先暂停。', 6);
+    if (why === 'nap') sub('Тихий час.', '作息：午睡时间，拉下窗帘躺一会儿', 5);
+    else if (why !== 'key') sub('Спокойной ночи. Подъём в семь утра.', '晚安。早上 7 点叫你起床（按 F 可以快进这一夜）。', 6);
   } else {
     blindT = 0; ride.dim = false; sound.chime(); const wasNap = ride.nap; ride.nap = false;
     if (wasNap && why !== 'key') { sub('Подъём!', '午睡结束，精神了吗？', 5); return; }
     const s = why === 'morning' ? 'Доброе утро! Через полчаса — завтрак.' : 'Не спится? Свет включён.';
-    sub(s, why === 'morning' ? '早上好！半小时后送早餐，番茄钟继续。' : '睡不着？那就起来坐会儿（Z 再躺下）。', 6); if (S.tts && why === 'morning') say(s);
+    sub(s, why === 'morning' ? '早上好！半小时后送早餐。' : '睡不着？那就起来坐会儿（Z 再躺下）。', 6); if (S.tts && why === 'morning') say(s);
   }
 }
 function toggleSleep() {
@@ -1173,7 +1181,7 @@ let rideSavedAt = 0;
 function saveRide() {
   if (!ride || stage === 'boarding') return;
   const r = ride.route;
-  S.cur = { v: 1, a: r.a.id, b: r.b.id, car: ride.car, t: ride.t, pomoT: ride.pomoT, cb: ride.cb, pts: ride.pts, ph: ride.ph,
+  S.cur = { v: 1, a: r.a.id, b: r.b.id, car: ride.car, t: ride.t, kmPaid: ride.kmPaid || 0, pts: ride.pts,
     sleep: !!ride.sleep, nap: !!ride.nap, napUntil: ride.napUntil || 0, insp: ride.insp, clock0: ride.clock0, date: ride.date, from: ride.from,
     fired: [...ride.fired], bf: [...ride.bf], ann: [...ride.ann], boarded: [...ride.boardedStops], planCur: ride.planCur, alight: ride.alight || null, plat: plat ? plat.st.id : null, weather, wall: Date.now() };
   rideSavedAt = performance.now(); save();
@@ -1194,37 +1202,27 @@ function resumeRide() {
       else if (c.alight && c.t + gap * XS >= pt.t) { gap = Math.max(0, (pt.t + 1 - c.t) / XS); endNote = `你离开期间列车到了 ${pt.st.zh}，你按计划在这站下了车。`; }
     }
   }
-  ride = { route: r, car: car.id, t: c.t, pomoT: c.pomoT, sleep: false, sleepK: 0, awake: false, done: false, fired: new Set(c.fired), cb: c.cb, pts: c.pts, ph: c.ph,
+  const km0 = routeAt(r, c.t).km;
+  ride = { route: r, car: car.id, t: c.t, kmPaid: c.kmPaid != null ? c.kmPaid : Math.floor(km0 / 5) * 5, sleep: false, sleepK: 0, awake: false, done: false, fired: new Set(c.fired), pts: c.pts || 0,
     nextFreight: 45 + Math.random() * 60, insp: c.insp, ann: new Set(c.ann), boardedStops: new Set(c.boarded), bf: new Set(c.bf), collectAt: 0,
     clock0: c.clock0, date: c.date, from: c.from, planCur: c.planCur, napUntil: c.napUntil, alight: c.alight || null };
-  // the gap: which of its minutes were focus time (no plan → all of them; asleep at closing → not until the wake-up)
-  const B = planBlocks(), m0 = c.clock0 + c.t / 60, mins = Math.floor(gap / 60);
-  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  // while closed the train kept running at normal speed: the km covered meanwhile earn points on resuming
   const night = mm => { const h = ((mm % 1440) + 1440) % 1440; return h >= 23 * 60 || h < 7 * 60; };
-  let focus = 0;
-  for (let i = 0; i < Math.min(mins, 7 * 1440); i++) {
-    const m = m0 + i, wallMin = nowMin - mins + i;
-    if (c.sleep && (c.nap ? m < c.napUntil : night(wallMin))) continue;
-    if (B && B.length) { const blk = blockAt(B, m); if (blk && blk.type !== 'focus') continue; }
-    focus += 60;
-  }
-  ride.t = c.t + gap * XS; ride.pomoT = c.pomoT + focus * XS;
-  // pomodoros finished while away
-  const ph = phaseAt(ride.pomoT), cb = ph.k + (ph.ph === 'break' ? 1 : 0), got = Math.max(0, cb - ride.cb);
-  ride.ph = ph.ph;
+  ride.t = c.t + gap * XS; TS = 1;
+  const gotKm = Math.max(0, Math.round(routeAt(r, Math.min(ride.t, r.sec)).km - km0));
   setupInterior(car.id); setupTrain(r, car.id); prepareWorld(r);
   weather = c.weather || pickWeather(); applyVisibility();
   $('#plan').classList.add('hide'); $('#toggle').style.display = 'block'; $('#hud').style.display = 'block'; $('#go').textContent = '下车（放弃行程）';
   stage = 'riding'; rideT = ride.t; setView('cabin');
-  if (got) { const n = Math.round(S.focus / 25 * 10 * car.mult * PTS_X * 10) / 10 * got; ride.cb = cb; ride.pts = Math.round((ride.pts + n) * 10) / 10; award(Math.round(n * 10) / 10); }
+  const got = payKm(routeAt(r, Math.min(ride.t, r.sec)).km);
   const away = gap >= 3600 ? `${Math.floor(gap / 3600)} 小时 ${Math.round(gap % 3600 / 60)} 分钟` : `${Math.max(1, Math.round(gap / 60))} 分钟`;
   if (endNote) { ride.awayNote = endNote; ride.alighting = true; setTimeout(() => { if (ride) finishRide(false); }, 300); }
   else if (ride.t >= r.sec) {                                        // arrived while away
     // the normal arrival (announcement, getting off) runs on the next tick; the summary says what happened meanwhile
-    ride.awayNote = `你离开的 ${away}里，列车已经到达 ${r.b.zh}` + (got ? `，期间完成 ${got} 个番茄` : '') + '。';
+    ride.awayNote = `你离开的 ${away}里，列车已经到达 ${r.b.zh}` + (gotKm ? `，又开了 ${gotKm} км` : '') + '。';
   } else {
-    if (c.sleep && (c.nap ? absMin() < c.napUntil : night(nowMin))) { ride.napUntil = c.napUntil; setSleep(true, c.nap ? 'nap' : 'key'); }
-    sub('С возвращением!', gap > 90 ? `欢迎回来。你离开了 ${away}，火车一直在开` + (got ? `，期间完成 ${got} 个番茄 +${Math.round(S.focus / 25 * 10 * car.mult * PTS_X * got * 10) / 10}★` : '') : '欢迎回来，继续这趟车', 7);
+    if (c.sleep && (c.nap ? absMin() < c.napUntil : night(absMin()))) { ride.napUntil = c.napUntil; setSleep(true, c.nap ? 'nap' : 'key'); }
+    sub('С возвращением!', gap > 90 ? `欢迎回来。你离开了 ${away}，火车一直在开` + (gotKm ? `，又开了 ${gotKm} км +${got}★` : '') : '欢迎回来，继续这趟车', 7);
     ml.want = true; if (NATIVE_MOUSE) setTimeout(lockMouse, 400);
   }
   rideSavedAt = performance.now();
@@ -1270,7 +1268,7 @@ async function getOffBtn() {
   if (ride.alight) { ride.alight = null; sub('Хорошо, едем дальше.', '好的，不下车了，继续坐下去', 3); updateGoBtn(); return; }
   const r = ride.route, nx = nextStopPt();
   if (!nx || nx === r.pts[r.pts.length - 1]) { sub('', `下一站就是终点站 ${r.b.zh}，坐到终点还有到站奖励`, 4); return; }
-  const mins = Math.max(1, Math.round((nx.t - ride.t) / 60 / XS));
+  const mins = Math.max(1, Math.round((nx.t - ride.t) / 60 / xs()));
   if (await askBox(`列车行驶中不能下车。<br>要在下一站 <b>${nx.st.zh}</b> 下车吗？大约 ${mins} 分钟后到，没有到站奖励。`, `在 ${nx.st.zh} 下车`, '不下了')) {
     if (!ride) return;
     ride.alight = nx.st.id; updateGoBtn();
@@ -1288,7 +1286,7 @@ function alightHere(note) {
 // ---------------- standing on the platform during a stop ----------------
 let plat = null;
 const PLAT_DOOR = { x: 11.15, z: -2.05 }, PLAT_Y = .9;
-function canStepOut() { const h = stopNow(); return !!(h && h.left / XS > 6 && doorsOpenK > .6 && walk && walk.k >= 1 && !walk.busy); }
+function canStepOut() { const h = stopNow(); return !!(h && h.left / xs() > 6 && doorsOpenK > .6 && walk && walk.k >= 1 && !walk.busy); }
 function stepOut() {
   if (!canStepOut()) return;
   const h = stopNow();
@@ -1325,13 +1323,13 @@ function platTick(dt) {
   if (!plat) return;
   if (!ride || stage !== 'riding') { leavePlatform(); return; }
   const h = stopNow();
-  if (!h || h.left / XS < 1.2) {                         // the doors shut and the train pulls out without me
+  if (!h || h.left / xs() < 1.2) {                         // the doors shut and the train pulls out without me
     const st = plat.st;
     sub('Поезд ушёл.', `列车开走了——你留在了 ${st.zh} 站`, 6); sound.horn && sound.horn();
     alightHere(`发车时你不在车上：列车开走了，你留在了 ${st.zh} 站，这趟行程按放弃结算。`);
     return;
   }
-  const left = Math.ceil(h.left / XS);
+  const left = Math.ceil(h.left / xs());
   $('#platT').textContent = left > 90 ? `停站还有 ${Math.round(left / 60)} 分钟` : `${left} 秒后发车`;
   if (left <= 30 && !plat.warned) { plat.warned = true; sub('Поезд скоро отправится!', cig ? '还有 30 秒发车——掐了烟快回车上！' : '还有 30 秒发车，快回车上！', 4); }
   // walk on the platform
@@ -1527,7 +1525,8 @@ function startRide() {
   sound.init();
   const r = currentRoute(); if (r.err) return msg(r.err);
   const car = CAR(S.car); if (r.km > car.range) return msg(`${car.zh} 最远只能乘 ${car.range} км，请换更高等级车厢`);
-  ride = { route: r, car: car.id, t: 0, pomoT: 0, sleep: false, sleepK: 0, awake: false, done: false, fired: new Set(), cb: 0, pts: 0, nextFreight: 45 + Math.random() * 60, insp: false, ann: new Set(), boardedStops: new Set(), bf: new Set(), collectAt: 0, clock0: clockMin(), date: todayStr(), from: S.at };
+  TS = 1; setTS(1, 'quiet');
+  ride = { route: r, car: car.id, t: 0, kmPaid: 0, sleep: false, sleepK: 0, awake: false, done: false, fired: new Set(), pts: 0, nextFreight: 45 + Math.random() * 60, insp: false, ann: new Set(), boardedStops: new Set(), bf: new Set(), collectAt: 0, clock0: clockMin(), date: todayStr(), from: S.at };
   setupInterior(car.id); setupTrain(r, car.id); prepareWorld(r);
   weather = pickWeather(); applyVisibility();
   stage = 'boarding'; $('#plan').classList.add('hide'); $('#toggle').style.display = 'block'; $('#hud').style.display = 'block'; $('#go').textContent = '下车（放弃行程）';
@@ -1542,12 +1541,11 @@ function finishRide(arrived) {
   S.hist.unshift({ d: new Date().toLocaleDateString(), a: r.a.name, az: r.a.zh, b: r.b.name, bz: r.b.zh, km: Math.round(r.km), pts: total, ok: arrived }); S.hist = S.hist.slice(0, 30); save();
   $('#rT').textContent = arrived ? `到站：${r.b.name} ${r.b.zh}` : '提前下车';
   const here = arrived ? r.b : ST[lastStopId()];
-  $('#rB').innerHTML = (ride.awayNote ? `<div style="margin-bottom:6px;color:var(--gold)">${ride.awayNote}</div>` : '') + (arrived ? `乘坐 <b>${Math.round(r.km)} км</b> · ${car.zh}<br>专注 <b>${ride.cb}</b> 个番茄 · 获得 <b>${total} ★</b>（含到站奖励 ${bonus}）` : `本次获得 <b>${total} ★</b>，没有到站奖励。<br>你在 <b>${here.zh}</b> 下了车。`) + `<div class="here">📍 现在你在 <b>${here.zh}</b>（${here.name.replace(/ \(.+\)/, '')}），下一趟车从这里出发。</div>` + planReview();
+  $('#rB').innerHTML = (ride.awayNote ? `<div style="margin-bottom:6px;color:var(--gold)">${ride.awayNote}</div>` : '') + (arrived ? `乘坐 <b>${Math.round(r.km)} км</b> · ${car.zh}<br>里程积分 <b>${ride.pts} ★</b> · 到站奖励 <b>${bonus} ★</b> · 合计 <b>${total} ★</b>` : `本次获得 <b>${total} ★</b>，没有到站奖励。<br>你在 <b>${here.zh}</b> 下了车。`) + `<div class="here">📍 现在你在 <b>${here.zh}</b>（${here.name.replace(/ \(.+\)/, '')}），下一趟车从这里出发。</div>` + planReview();
   $('#dlgRes').showModal();
   $('#sleep').classList.remove('on');
-  if (S.hist[0]) { const B = planBlocks(); if (B && B.length) S.hist[0].plan = `日程 ${B.filter(b => b.done === true).length}/${B.filter(b => b.s < absMin()).length}`; }
   if (plat) leavePlatform();
-  unlockMouse(); S.cur = null; ride = null; stage = 'idle'; speed = 0; look.turnTarget = null; if (conductor) conductor.root.visible = false;
+  unlockMouse(); setTS(1, 'quiet'); S.cur = null; ride = null; stage = 'idle'; speed = 0; look.turnTarget = null; if (conductor) conductor.root.visible = false;
   $('#go').textContent = '检票上车'; $('#plan').classList.remove('hide'); $('#toggle').style.display = 'none'; $('#hud').style.display = 'none';
   S.at = here.id; S.from = here.id; S.line = here.line.id; { const st = here.line.stations, i = st.indexOf(here); S.to = (i < st.length - 1 ? st[i + 1] : st[i - 1]).id; }
   if (S.plan && S.plan.key === routeKey(r)) S.plan = null;
@@ -1556,10 +1554,11 @@ function finishRide(arrived) {
 }
 $('#rOk').onclick = () => $('#dlgRes').close();
 
-function clockMin() { if (QP.get('clock')) { const [h, m] = QP.get('clock').split(':').map(Number); return h * 60 + m + performance.now() / 60000 * XS; } const d = new Date(); return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60; }
+function gameDate() { const d = new Date(ride.date); if (isNaN(d)) return new Date(); d.setHours(0, 0, 0, 0); return new Date(d.getTime() + absMin() * 60000); }
+function clockMin() { if (ride && ride.clock0 != null) return ((absMin() % 1440) + 1440) % 1440; if (QP.get('clock')) { const [h, m] = QP.get('clock').split(':').map(Number); return h * 60 + m + performance.now() / 60000 * XS; } const d = new Date(); return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60; }
 
 function rideTick(dt) {
-  const r = ride.route; ride.t += dt * XS; rideT = ride.t;
+  const r = ride.route; ride.t += dt * xs(); rideT = ride.t;
   if (performance.now() - rideSavedAt > 10000) saveRide();
   const st = routeAt(r, ride.t);
   speed = st.v; dist = st.km * 1000;
@@ -1574,7 +1573,7 @@ function rideTick(dt) {
   const stop = st.atStation;
   if (stop && stop.stop && st.dwellLeft !== undefined) {
     const sid = stop.st.id;
-    const elapsedReal = (stop.dwell - st.dwellLeft) / XS, leftReal = st.dwellLeft / XS;
+    const elapsedReal = (stop.dwell - st.dwellLeft) / xs(), leftReal = st.dwellLeft / xs();
     doorsOpen = Math.min(1, elapsedReal / 1.5, leftReal / 5);
     if (doorsOpen > .7 && !ride.boardedStops.has(sid)) {
       ride.boardedStops.add(sid);
@@ -1607,14 +1606,18 @@ function rideTick(dt) {
     sound.brake(left < 30 && speed > 1 && speed < 25 && (nx.stop || final));
   }
   if (st.dwellLeft !== undefined) { if (st.dwellLeft < 8 && !ride.ann.has('d' + st.i)) { ride.ann.add('d' + st.i); const nn = r.pts.find((p, i) => i > st.i && (p.stop || i === r.pts.length - 1)); announce(`Осторожно, двери закрываются! Следующая остановка — ${nn.st.name.replace(/ \(.+\)/, '')}.`, `车门即将关闭，下一站 ${nn.st.zh}。`); setTimeout(() => sound.horn(), 4000); } }
-  // pomodoro
+  // fast-forward drops back to 1× before every stop (and while you're out on the platform)
+  if (TS > 1) {
+    const ns = nextStopPt(), lg = ns ? ns.t - ride.t : Infinity, here = stop && stop.stop && st.dwellLeft !== undefined;
+    if (plat) setTS(1, 'quiet');
+    else if (ns && lg < 150 && ride.tsStop !== ns.st.id) { ride.tsStop = ns.st.id; setTS(1, 'stop'); }
+    else if (here && ride.tsStop !== stop.st.id) { ride.tsStop = stop.st.id; setTS(1, 'stop'); }
+  }
+  // points by the km: paid every 5 km
+  payKm(st.km);
   planTick();
-  { const pm = planMode(); if (!ride.sleep && (!pm || pm === 'focus')) ride.pomoT += dt * XS; }
-  const ph = phaseAt(ride.pomoT), cb = ph.k + (ph.ph === 'break' ? 1 : 0);
-  if (!ride.sleep && Math.random() < dt / (ph.ph === 'break' ? 35 : 240)) drinkTea(true);      // the passenger (you) sips now and then
-  if (cb > ride.cb) { ride.cb = cb; const n = Math.round(S.focus / 25 * 10 * CAR(ride.car).mult * PTS_X * 10) / 10; ride.pts += n; award(n, `完成一个番茄 +${n}★`); sound.chime(); sub('Перерыв! Можно размяться и выпить чаю.', `完成第 ${cb} 个番茄，休息 ${S.brk} 分钟`, 6); }
-  if (ride.ph && ride.ph !== ph.ph && ph.ph === 'focus') { sound.chime(); sub('Продолжаем работу.', '休息结束，继续专注', 4); }
-  ride.ph = ph.ph;
+  const resting = !!(stop && stop.stop);
+  if (!ride.sleep && Math.random() < dt / (resting ? 35 : 240)) drinkTea(true);      // the passenger (you) sips now and then
   // staff by clock
   const cm = clockMin();
   if (ride.collectAt && ride.t > ride.collectAt && !scn && !walk && !plat && !eating && !ride.sleep) { ride.collectAt = 0; if (foods.some(f => f.kind === 'meal' && f.eat.left() === 0)) staffVisit('collect', { item: 'collect' }); }
@@ -1721,7 +1724,7 @@ function step(now) {
     if (ev && ev.type === 'station' && !ev.sw && speed > 3) { ev.sw = true; sound.switches(); }
     // interior update
     if (interior) {
-      const ph = ride ? (ride.sleep ? { ph: 'break' } : phaseAt(ride.pomoT)) : { ph: 'focus' };
+      const ph = { ph: ride && (ride.sleep || stopNow()) ? 'break' : 'focus' };
       const disp = ride ? [`${ride.route.a.name.replace(/ \(.+\)/, '')} — ${ride.route.b.name.replace(/ \(.+\)/, '')}`, `Скорость ${Math.round(speed * 3.6)} км/ч`, `Московское время ${mskTime()}`, `t° ${outsideTemp()}°C`] : ['РЖД · Добро пожаловать'];
       if (Math.abs(interior.blind - blindT) > .001) interior.setBlind(interior.blind + clamp(blindT - interior.blind, -dt * 1.6, dt * 1.6));
       interior.blindGlow((1 - nightK) * (1 - tunnelK) * .35 * interior.blind);
@@ -1758,7 +1761,7 @@ function updateWeather(dt) {
     snowGeo.attributes.position.needsUpdate = true;
   }
 }
-function mskTime() { const d = new Date(Date.now() + (new Date().getTimezoneOffset() + 180) * 60000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+function mskTime() { const n = ride && ride.clock0 != null ? gameDate() : new Date(), d = new Date(n.getTime() + (n.getTimezoneOffset() + 180) * 60000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
 function outsideTemp() { const g = ride ? geoAt(ride.route, dist / 1000) : { lat: 56 }; const base = { winter: -14, spring: 6, summer: 21, autumn: 6 }[season]; return Math.round(base - (g.lat - 55) * .6 - nightK * 5); }
 
 // ---------------- UI ----------------
@@ -1772,22 +1775,21 @@ function uiTick(dt) {
   }
   uiAcc += dt; if (uiAcc < .2) return; uiAcc = 0;
   if (ride) {
-    const r = ride.route, ph = phaseAt(ride.pomoT), st = routeAt(r, ride.t);
-    const B = planBlocks(), now = absMin(), cur = B && blockAt(B, now), nb = B && nextBlock(B, now), pm = planMode();
-    if (stage !== 'boarding' && pm && pm !== 'focus') {
-      const p = PT[pm]; $('#hPh').textContent = `日程 · ${p.ico} ${cur && cur.title ? cur.title : p.zh}`;
-      $('#hTm').textContent = cur ? fmt((cur.e - now) * 60) : nb ? fmt((nb.s - now) * 60) : '--:--';
-    } else {
-      $('#hPh').textContent = (stage === 'boarding' ? '检票上车' : ph.ph === 'focus' ? `专注 · 第 ${ph.k + 1} 个番茄${cur && cur.title ? ' · ' + cur.title : ''}` : '休息 · 喝杯茶');
-      $('#hTm').textContent = fmt(ph.left / XS);
-    }
+    const r = ride.route, st = routeAt(r, ride.t), ff = TS > 1 ? ` · ⏩ ${TS}×` : '';
+    const B = planBlocks(), now = absMin(), cur = B && blockAt(B, now), nb = B && nextBlock(B, now);
+    // riding = the long stretch between stops; a stop = a break: get off, stretch your legs
+    const sn = stopNow(), ns = stage === 'riding' && !sn ? nextStopPt() : null;
+    if (stage === 'boarding') { $('#hPh').textContent = '检票上车'; $('#hTm').textContent = '--:--'; }
+    else if (stage === 'arrived') { $('#hPh').textContent = `到站 · ${r.b.zh}`; $('#hTm').textContent = '00:00'; }
+    else if (sn) { $('#hPh').textContent = `停站休息 · ${sn.pt.st.zh} · 可以下车走走`; $('#hTm').textContent = fmt(sn.left / xs()); }
+    else if (ns) { $('#hPh').textContent = `行驶中 · 下一个停站 ${ns.st.zh}${ff}`; $('#hTm').textContent = fmt((ns.t - ride.t) / xs()); }
     $('#hPlanRow').style.display = B && B.length ? '' : 'none';
-    if (B && B.length) $('#hPlan').textContent = nb ? `${fmtHM(nb.s)} ${PT[nb.type].ico} ${nb.title || PT[nb.type].zh}` : '今天的安排都结束了';
+    if (B && B.length) $('#hPlan').textContent = cur ? `${PT[cur.type].ico} ${cur.title || PT[cur.type].zh} · 到 ${fmtHM(cur.e)}` : nb ? `${fmtHM(nb.s)} ${PT[nb.type].ico} ${nb.title || PT[nb.type].zh}` : '今天的作息都结束了';
     $('#hBar').style.width = (100 * ride.t / r.sec).toFixed(1) + '%';
-    const nx = st.next; $('#hNext').textContent = nx ? `${nx.st.zh} · ${fmt(((st.segTotal || 0) - (st.segT || 0)) / XS)}` : r.b.zh;
+    const nx = st.next; $('#hNext').textContent = nx ? `${nx.st.zh} · ${fmt(((st.segTotal || 0) - (st.segT || 0)) / xs())}` : r.b.zh;
     $('#hSpd').textContent = Math.round(speed * 3.6) + ' км/ч';
     $('#hKm').textContent = `${(dist / 1000).toFixed(1)} / ${Math.round(r.km)} км`;
-    const g = geoAt(r, dist / 1000), loc = new Date(Date.now() + (new Date().getTimezoneOffset() * 60000) + g.lon / 15 * 3600000);
+    const g = geoAt(r, dist / 1000), gd = ride.clock0 != null ? gameDate() : new Date(), loc = new Date(gd.getTime() + (gd.getTimezoneOffset() * 60000) + g.lon / 15 * 3600000);
     $('#hClk').textContent = mskTime() + ' · ' + String(loc.getHours()).padStart(2, '0') + ':' + String(loc.getMinutes()).padStart(2, '0');
     $('#hPts').textContent = '★ ' + S.pts + (ride.pts ? `（本次 +${ride.pts}）` : '');
   }
@@ -1817,9 +1819,9 @@ function updateUI() {
   if (r.err) { $('#sum').innerHTML = ''; msg(r.err); }
   else {
     msg(r.km > car.range ? `${car.zh} 最远 ${car.range} км，这段 ${Math.round(r.km)} км 需要更高等级车厢` : '');
-    const h = Math.floor(r.sec / 3600), m = Math.round(r.sec % 3600 / 60), poms = Math.floor(r.sec / ((S.focus + S.brk) * 60));
-    const est = Math.round((poms * S.focus / 25 * 10 * car.mult + r.km / 5 * car.mult) * PTS_X);
-    $('#sum').innerHTML = `距离 <b>${Math.round(r.km)} км</b> · 列车 <b>${r.day ? r.train : '«' + (TRAIN_NAME[r.line.id] || 'Россия') + '»'}</b><br>行程 <b>${h ? h + ' 小时 ' : ''}${m} 分钟</b>（真实时长）· 约 <b>${poms}</b> 个番茄<br>途经 ${r.pts.length - 2} 站 · 预计积分 <b>+${est} ★</b>`;
+    const h = Math.floor(r.sec / 3600), m = Math.round(r.sec % 3600 / 60);
+    const est = Math.round(Math.floor(r.km / 5) * 5 * KM_PTS * car.mult + Math.floor(r.km / 5 * car.mult * PTS_X));
+    $('#sum').innerHTML = `距离 <b>${Math.round(r.km)} км</b> · 列车 <b>${r.day ? r.train : '«' + (TRAIN_NAME[r.line.id] || 'Россия') + '»'}</b><br>行程 <b>${h ? h + ' 小时 ' : ''}${m} 分钟</b>（1× 真实时长，车上可以快进）<br>途经 ${r.pts.length - 2} 站 · 预计积分 <b>+${est} ★</b>`;
   }
   $('#cars').innerHTML = CARS.map(c => { const own = S.owned[c.id]; return `<div class="car ${S.car === c.id ? 'sel' : ''}" data-id="${c.id}"><div><div class="n">${c.zh} · ${c.ru}</div><div class="d">最远 ${c.range > 9999 ? '不限' : c.range + ' км'} · 噪音 ${Math.round(c.noise * 100)}% · 积分 ×${c.mult}</div></div><div class="p">${own ? (S.car === c.id ? '✓ 使用中' : '已拥有') : '★ ' + c.price}</div></div>`; }).join('');
   document.querySelectorAll('.car').forEach(el => el.onclick = () => {
@@ -1862,10 +1864,8 @@ $('#sImp').onclick = async () => {
 $('#platBoard').onclick = () => boardAgain();
 $('#platStay').onclick = () => getOffBtn();
 $('#toggle').onclick = () => $('#plan').classList.toggle('hide');
-$('#planBtn').onclick = () => openPlanner(); $('#planV').onclick = () => openPlanner();
+$('#planBtn').onclick = () => openPlanner(); $('#planV').onclick = () => openPlanner(); $('#tsBtn').onclick = () => { sound.init(); cycleTS(); };
 // settings
-const bindNum = (id, key) => { const el = $(id); el.value = S[key]; el.onchange = () => { S[key] = clamp(+el.value || DEF[key], +el.min, +el.max); el.value = S[key]; save(); updateUI(); }; };
-bindNum('#sF', 'focus'); bindNum('#sB', 'brk');
 const bindSel = (id, key, f) => { const el = $(id); el.value = S[key]; el.onchange = () => { S[key] = el.value; save(); f && f(); }; };
 bindSel('#sLight', 'light'); bindSel('#sWx', 'wx', () => { weather = pickWeather(); applyVisibility(); }); bindSel('#sSea', 'sea', () => refreshPreview()); bindSel('#sQ', 'q', () => setupComposer());
 $('#sVol').value = S.vol; $('#sVol').oninput = () => { S.vol = +$('#sVol').value; sound.setVolume(S.vol); save(); };

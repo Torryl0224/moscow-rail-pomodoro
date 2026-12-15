@@ -6,11 +6,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="俄铁番茄钟">
+<meta name="apple-mobile-web-app-title" content="РЖД 3D">
 <meta name="theme-color" content="#06080b">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="manifest" href="manifest.webmanifest">
-<title>РЖД · 俄铁番茄钟</title>
+<title>РЖД 3D · 俄铁</title>
 <script type="importmap">
 { "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/addons/" } }
 </script>
@@ -39,6 +39,7 @@ label{display:block;color:var(--mute);font-size:12px;margin:10px 0 4px}
 #views{position:fixed;right:18px;top:18px;display:flex;gap:6px;padding:6px;z-index:6}
 #views button{border:none;background:transparent;padding:7px 12px}
 #views button.on{background:rgba(255,255,255,.18)}
+#tsBtn.on{color:var(--gold);background:rgba(242,193,78,.16)!important}
 #sub{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);max-width:min(860px,80vw);text-align:center;padding:10px 18px;opacity:0;transition:opacity .4s;pointer-events:none;z-index:6}
 #sub.on{opacity:1}
 #sub .ru{font-size:15px}
@@ -166,15 +167,15 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
 <div class="fade" id="fade"></div>
 
 <div id="hud" class="glass" style="display:none">
-  <div class="ph" id="hPh">专注</div>
-  <div class="tm" id="hTm">25:00</div>
+  <div class="ph" id="hPh">检票上车</div>
+  <div class="tm" id="hTm">--:--</div>
   <div class="bar"><i id="hBar"></i></div>
   <div class="row"><span>下一站</span><b id="hNext">—</b></div>
   <div class="row"><span>速度</span><b id="hSpd">0 км/ч</b></div>
   <div class="row"><span>里程</span><b id="hKm">0 / 0 км</b></div>
   <div class="row"><span>莫斯科时间 · 当地</span><b id="hClk">--:--</b></div>
   <div class="row"><span>积分</span><b id="hPts">★ 0</b></div>
-  <div class="row" id="hPlanRow" style="display:none"><span>下一项日程</span><b id="hPlan">—</b></div>
+  <div class="row" id="hPlanRow" style="display:none"><span>作息</span><b id="hPlan">—</b></div>
 </div>
 <div id="platUI" class="glass"><span class="l">🚉 站台 · <b id="platN"></b> · <span id="platT"></span></span><button id="platBoard">回到车上</button><button id="platStay">就在这站下车</button></div>
 <div id="walkUI" class="glass"><span class="l">🚶 走动中 · WASD/方向键走 · 拖动看 · 去：</span><span id="walkBtns" style="display:flex;gap:6px"></span></div>
@@ -186,28 +187,26 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
 <div id="planToast" class="glass"><div id="ptT"></div><div class="btns"><button id="ptN">没完成</button><button class="primary" id="ptY">完成了 ✅</button></div></div>
 
 <div id="views" class="glass">
-  <button data-v="cabin" class="on">车厢</button><button data-v="outside">车外</button><button data-v="map">线路图</button><button id="planV" title="旅途日程（P）">日程</button><button id="fs" title="全屏">⤢</button>
+  <button data-v="cabin" class="on">车厢</button><button data-v="outside">车外</button><button data-v="map">线路图</button><button id="planV" title="旅途作息（P）">作息</button><button id="tsBtn" title="时间快进 1× / 10× / 60×（F），快到站自动恢复 1×">⏩ 1×</button><button id="fs" title="全屏">⤢</button>
 </div>
 
 <aside id="plan" class="glass">
-  <h1><span class="logo">РЖД</span> 俄铁番茄钟</h1>
-  <div class="sub">俄罗斯主干线 · 3D · 坐多久就是多久</div>
+  <h1><span class="logo">РЖД</span> 3D · 俄铁</h1>
+  <div class="sub">俄罗斯主干线 · 3D 火车 · 坐一公里算一公里</div>
   <div class="pts"><span>我的积分</span><span id="pPts">★ 0</span></div>
   <h2>行程</h2>
   <label>线路</label><select id="selLine"></select>
   <div class="grid2"><div><label>出发站</label><select id="selFrom"></select></div><div><label>到达站</label><select id="selTo"></select></div></div>
   <div id="here"></div>
   <div class="sum" id="sum"></div>
-  <button id="planBtn">🗓 规划这段旅途的日程</button>
+  <button id="planBtn">🗓 旅途作息</button>
   <div class="err" id="err"></div>
   <h2>车厢等级</h2>
   <div class="cars" id="cars"></div>
   <button class="primary go" id="go">检票上车</button>
   <h2>设置</h2>
   <div class="grid2">
-    <div><label>专注（分钟）</label><input id="sF" type="number" min="5" max="90"></div>
-    <div><label>休息（分钟）</label><input id="sB" type="number" min="1" max="30"></div>
-    <div><label>光照</label><select id="sLight"><option value="train">列车所在地真实时间</option><option value="local">我这里的时间</option><option value="day">固定白天</option><option value="dusk">固定黄昏</option><option value="night">固定夜晚</option></select></div>
+    <div><label>光照</label><select id="sLight"><option value="train">列车所在地时间（车上时钟）</option><option value="local">我这里的时间</option><option value="day">固定白天</option><option value="dusk">固定黄昏</option><option value="night">固定夜晚</option></select></div>
     <div><label>天气</label><select id="sWx"><option value="auto">随机（按季节）</option><option value="clear">晴</option><option value="cloudy">多云</option><option value="rain">雨</option><option value="snow">雪</option><option value="fog">雾</option></select></div>
     <div><label>季节</label><select id="sSea"><option value="auto">按真实日期</option><option value="summer">夏</option><option value="autumn">秋</option><option value="winter">冬</option><option value="spring">春</option></select></div>
     <div><label>画质</label><select id="sQ"><option value="high">高</option><option value="mid">中</option><option value="low">低</option></select></div>
@@ -216,11 +215,11 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
   <div style="display:flex;gap:8px;margin:10px 0 4px"><button id="sExp" style="flex:1">复制存档码</button><button id="sImp" style="flex:1">粘贴存档码</button></div>
   <div style="color:var(--mute);font-size:12px;margin-bottom:6px">把进度搬到另一台设备或另一个版本：这边复制，那边粘贴。</div>
   <label style="display:flex;align-items:center;gap:8px;color:#cfd6dd"><input id="sTts" type="checkbox" style="width:auto"> 俄语广播（语音）</label>
-  <h2>乘务员时刻表（按你的时间）</h2>
+  <h2>乘务员时刻表（按车上的时间）</h2>
   <div class="staff" id="staffList"></div>
   <h2>乘车记录</h2>
   <div class="hist" id="hist"></div>
-  <div class="kbd">拖动画面转头看 · 滚轮缩放 · <b>1</b><b>2</b><b>3</b> 切换视角 · <b>K</b> 窗帘 · <b>T</b> 喝茶 · <b>E</b> 吃饭/使用 · <b>M</b> 点餐 · <b>C</b> 收餐 · <b>Z</b> 睡觉/起床 · <b>Shift</b> 起身走动（WASD） · <b>P</b> 旅途日程 · <b>X</b> 站台上抽烟<br>触屏：拖动画面转头 · 两指缩放 · 右侧按钮吃喝/起身 · 左下摇杆走路</div>
+  <div class="kbd">拖动画面转头看 · 滚轮缩放 · <b>1</b><b>2</b><b>3</b> 切换视角 · <b>K</b> 窗帘 · <b>T</b> 喝茶 · <b>E</b> 吃饭/使用 · <b>M</b> 点餐 · <b>C</b> 收餐 · <b>Z</b> 睡觉/起床 · <b>Shift</b> 起身走动（WASD） · <b>P</b> 旅途作息 · <b>F</b> 时间快进 · <b>X</b> 站台上抽烟<br>触屏：拖动画面转头 · 两指缩放 · 右侧按钮吃喝/起身 · 左下摇杆走路</div>
 </aside>
 <button id="toggle" class="glass">☰ 行程</button>
 
@@ -230,7 +229,7 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
     <div class="ctl"><button id="kPrev">⏮</button><button id="kPlay">⏯</button><button id="kNext">⏭</button><button id="kCfg">⚙</button></div></div>
 </div>
 
-<div id="sleep"><div class="card"><div class="moon">🌙</div><div class="t">睡觉中 · Спокойной ночи</div><div class="w">07:00 起床 · 还有 <b id="slLeft">—</b></div><div class="n" id="slNext"></div><div class="h">番茄钟已暂停 · 按 Z 醒来</div></div></div>
+<div id="sleep"><div class="card"><div class="moon">🌙</div><div class="t">睡觉中 · Спокойной ночи</div><div class="w">07:00 起床 · 还有 <b id="slLeft">—</b></div><div class="n" id="slNext"></div><div class="h">按 Z 醒来 · 按 F 快进这一夜</div></div></div>
 <div id="sub" class="glass"><div class="ru" id="subRu"></div><div class="zh" id="subZh"></div></div>
 <div id="bubble"></div>
 <div id="map"><svg id="mapSvg"></svg><div id="mapCtl" class="glass"><button id="mapIn" title="放大">＋</button><span id="mapZ">1×</span><button id="mapOut" title="缩小">－</button><button id="mapFollow" title="跟随列车">◎</button><button id="mapAll" title="全图">⤢</button></div></div>

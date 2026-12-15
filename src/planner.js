@@ -16,8 +16,8 @@ const dayWord = (m, dep) => { const d = Math.floor(m / 1440) - Math.floor(dep / 
 export const blockAt = (blocks, m) => blocks.find(b => m >= b.s && m < b.e) || null;
 export const nextBlock = (blocks, m) => blocks.filter(b => b.s > m).sort((a, b) => a.s - b.s)[0] || null;
 const snap = (m, q = 5) => Math.round(m / q) * q;
-let uid = Date.now() % 1e6;
-const mk = (type, s, e, title = '') => ({ id: 'b' + (uid++), type, s: snap(s), e: snap(e), title, tasks: [], done: null });
+// stable ids: the same routine regenerated after a restart keeps its ids
+const mk = (type, s, e, title = '') => ({ id: 'b' + type + snap(s), type, s: snap(s), e: snap(e), title, tasks: [], done: null });
 
 export function fixedItems(a, b) {
   const out = [];
@@ -33,7 +33,7 @@ export function fixedItems(a, b) {
   return out.filter(f => f.e > a && f.s < b);
 }
 
-// A sensible day on a long train: work in the fresh morning, a nap after lunch, scenery between sessions,
+// The automatic routine of a long train day: scenery in the fresh morning, a nap after lunch, free time between,
 // reading in the evening, a walk on the platform at long stops; never over meals or the night.
 export function autoPlan(ctx) {
   const a = snap(ctx.dep + 15), b = snap(ctx.dep + ctx.dur - 20);
@@ -48,7 +48,6 @@ export function autoPlan(ctx) {
   const free = []; let t = a;
   for (const [s, e] of fixed) { if (s > t) free.push([t, s]); t = Math.max(t, e); }
   if (b > t) free.push([t, b]);
-  const focusLen = Math.max(40, (ctx.focus + ctx.brk) * 3 - ctx.brk);
   for (const [s, e] of free) {
     let t = snap(s), k = 0;
     while (e - t >= 20) {
@@ -58,8 +57,8 @@ export function autoPlan(ctx) {
       else if (hod >= 13 && hod < 14 && ctx.dur > 360) { type = 'nap'; len = 45; }
       else if (hod >= 21) { type = 'free'; len = e - t; title = '聊天 · 听歌 · 发呆'; }
       else if (hod >= 19) { if (k % 2 === 0) { type = 'read'; len = 60; } else { type = 'view'; len = 25; title = '傍晚的窗外'; } }
-      else if (k % 2 === 0) { type = 'focus'; len = focusLen; }
-      else { type = 'view'; len = 20; title = hod < 10 ? '晨光' : ''; }
+      else if (k % 2 === 0) { type = 'view'; len = 40; title = hod < 10 ? '晨光' : '窗外风景'; }
+      else { type = 'free'; len = 45; title = hod < 12 ? '喝茶 · 听歌' : '车厢里走走 · 吃点零食'; }
       len = Math.min(len, e - t); if (len < 20) break;
       blocks.push(mk(type, t, t + len, title)); t = snap(t + len); k++;
     }
@@ -147,7 +146,8 @@ export class Planner {
     $('#plClr').onclick = async () => { if (!this.blocks.some(b => !this.locked(b)) || await ask('清空所有还没开始的安排？', '清空')) { this.blocks = this.blocks.filter(b => this.locked(b)); this.sel = null; this.commit(); } };
     $('#plBrush').innerHTML = '新建类型：' + Object.entries(PT).map(([k, v]) => `<button data-k="${k}" style="--c:${v.col}">${v.ico} ${v.zh}</button>`).join('') + '<span style="margin-left:auto">在右侧空白处按住拖动来新建 · 拖动移动 · 拖底边改长度</span>';
     $('#plBrush').querySelectorAll('button').forEach(b => b.onclick = () => { this.brush = b.dataset.k; this.renderBrush(); });
-    this.bindPointer();
+    if (o.readOnly) { $('#plAuto').style.display = 'none'; $('#plClr').style.display = 'none'; $('#plBrush').style.display = 'none'; $('#plX').textContent = '关闭'; }
+    else this.bindPointer();
   }
   locked(b) { return this.ctx.now != null && b.s < this.ctx.now; }        // started or finished blocks stay as they were
   open() {
@@ -157,7 +157,7 @@ export class Planner {
     this.dlg.showModal();
     const m = this.ctx.now ?? this.ctx.dep; this.$('#plBody').scrollTop = Math.max(0, this.y(m) - 120);
   }
-  close() { this.o.save(this.blocks); if (this.dlg.open) this.dlg.close(); this.o.onClose && this.o.onClose(); }
+  close() { if (!this.o.readOnly) this.o.save(this.blocks); if (this.dlg.open) this.dlg.close(); this.o.onClose && this.o.onClose(); }
   commit() { this.blocks.sort((a, b) => a.s - b.s); this.o.save(this.blocks); this.render(); }
   get t0() { return Math.floor(this.ctx.dep / 60) * 60; }
   get t1() { return Math.ceil((this.ctx.dep + this.ctx.dur) / 60) * 60; }
@@ -166,7 +166,7 @@ export class Planner {
   renderBrush() { this.$('#plBrush').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === this.brush)); }
   render() {
     const c = this.ctx, $ = this.$, G = $('#plGrid'), H = this.y(this.t1);
-    $('#plT').textContent = `旅途日程 · ${c.title}`;
+    $('#plT').textContent = `${this.o.readOnly ? '旅途作息' : '旅途日程'} · ${c.title}`;
     const h = c.dur / 60;
     $('#plS').textContent = `出发 ${dayWord(c.dep, c.dep)} ${fmtHM(c.dep)} · 到达 ${dayWord(c.dep + c.dur, c.dep)} ${fmtHM(c.dep + c.dur)} · 全程 ${h >= 1 ? Math.floor(h) + ' 小时 ' : ''}${Math.round(c.dur % 60)} 分钟` + (c.now == null ? ' · 按现在上车计算' : '');
     let html = '';
@@ -202,6 +202,13 @@ export class Planner {
   }
   renderEditor() {
     const E = this.$('#plEd'), b = this.blocks.find(x => x.id === this.sel);
+    if (!b && this.o.readOnly) {
+      const sum = {}; for (const x of this.blocks) sum[x.type] = (sum[x.type] || 0) + (x.e - x.s);
+      E.innerHTML = `<h4>今天车上的作息</h4>
+        <div class="stat">${Object.entries(PT).filter(([k]) => k !== 'focus').map(([k, v]) => `<span>${v.ico} ${v.zh}</span><b>${dur(sum[k] || 0)}</b>`).join('')}</div>
+        <div class="tip">• 作息按这趟车的时刻自动排好，不用自己规划。<br>• 左边是列车时刻：几点到哪一站、停多久。<br>• 金色是乘务员送餐的时间，蓝色是 23:00–07:00 熄灯。<br>• 「看风景」会自动拉起窗帘，「午睡」会自动躺下、按时叫醒，「阅读」时桌上会摊开一本书。<br>• 停站时间长的车站会排上「站台散步」：按 E 去车门下车，站台上还能按 X 抽根烟。<br>• 积分按坐过的里程给，坐到终点还有到站奖励。按 <b>F</b> 可以让时间快进 10× / 60×，快到站会自动恢复 1×。</div>`;
+      return;
+    }
     if (!b) {
       const sum = {}; for (const x of this.blocks) sum[x.type] = (sum[x.type] || 0) + (x.e - x.s);
       const focus = sum.focus || 0, poms = Math.floor(focus / (this.ctx.focus + this.ctx.brk));

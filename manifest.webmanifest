@@ -1,6 +1,6 @@
 {
-  "name": "РЖД · 俄铁番茄钟",
-  "short_name": "俄铁番茄钟",
+  "name": "РЖД 3D · 俄铁",
+  "short_name": "РЖД 3D",
   "start_url": "./index.html",
   "display": "fullscreen",
   "orientation": "landscape",

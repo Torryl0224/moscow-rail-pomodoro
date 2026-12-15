@@ -97,6 +97,68 @@ function mastGeo() {
 function telPoleGeo() { const p = new THREE.CylinderGeometry(.09, .12, 7.5, 7); p.translate(0, 3.75 - 1.25, 0); const a = new THREE.BoxGeometry(.1, .1, 1.6); a.translate(0, 5.9, 0); const b = new THREE.BoxGeometry(.1, .1, 1.2); b.translate(0, 5.4, 0); return merge([p, a, b]); }
 
 // ---------------- world ----------------
+
+// ---------------- small countryside props: vertex-coloured merged meshes, one draw call each ----------------
+const PC = (geo, col) => colorize(prep(geo), col);
+const BX = (w, h, d, x, y, z, col) => PC(new THREE.BoxGeometry(w, h, d).translate(x, y, z), col);
+function beam(a, b, th, col) { const d = new THREE.Vector3().subVectors(b, a), len = d.length(), g = new THREE.BoxGeometry(th, len, th); g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize())); g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2); return PC(g, col); }
+const PROP = {};
+function propGeo(key) {
+  if (PROP[key]) return PROP[key];
+  const L = [], V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const [kind, variant] = key.split(':');
+  if (kind === 'cow') {
+    const [c1, c2] = variant === '0' ? ['#6b4228', '#efe8dc'] : variant === '1' ? ['#1d1c1b', '#f1efe9'] : ['#a2683c', '#a2683c'];
+    L.push(BX(1.7, .82, .66, 0, 1.08, 0, c1), BX(.6, .5, .68, .35, 1.12, 0, c2), BX(.5, .44, .4, 1.05, .72, 0, c2), BX(.3, .26, .34, 1.32, .58, 0, '#d9a8a0'));
+    for (const [x, z] of [[.68, .22], [.68, -.22], [-.68, .22], [-.68, -.22]]) L.push(BX(.15, .78, .15, x, .39, z, c1));
+    L.push(BX(.06, .2, .06, 1.02, .98, .16, '#e8e0c8'), BX(.06, .2, .06, 1.02, .98, -.16, '#e8e0c8'), BX(.05, .7, .05, -.88, .95, 0, c1), BX(.3, .16, .28, .3, .62, 0, '#e3b2a8'));
+  } else if (kind === 'stog') {
+    const c = ['#a8884a', '#9c7c40', '#b39557'][+variant];
+    L.push(PC(new THREE.CylinderGeometry(1.9, 2.2, 1.6, 12).translate(0, .8, 0), c), PC(new THREE.ConeGeometry(2.05, 3.8, 12).translate(0, 3.5, 0), c), BX(.08, 1.6, .08, 0, 5.6, 0, '#5a4630'));
+  } else if (kind === 'well') {
+    L.push(BX(1.2, .85, 1.2, 0, .43, 0, '#6b4f33'), BX(.9, .05, .9, 0, .87, 0, '#2a2420'), BX(.12, 1.9, .12, .56, 1.3, 0, '#5a4430'), BX(.12, 1.9, .12, -.56, 1.3, 0, '#5a4430'), PC(new THREE.CylinderGeometry(.09, .09, 1.2, 8).rotateZ(Math.PI / 2).translate(0, 1.6, 0), '#4a3a2a'));
+    for (const sd of [-1, 1]) { const r = new THREE.BoxGeometry(1.5, .06, .78); r.rotateX(sd * .62); r.translate(0, 2.33, sd * .3); L.push(PC(r, '#7a3b2a')); }
+  } else if (kind === 'wood') {
+    L.push(BX(2.6, 1.1, .75, 0, .55, 0, '#7a5a3a'));
+    for (let i = 0; i < 9; i++) L.push(PC(new THREE.CylinderGeometry(.1, .1, .78, 6).rotateX(Math.PI / 2).translate(-1.15 + i * .29, .2 + (i % 3) * .33, .02), '#b48a5c'));
+    const r = new THREE.BoxGeometry(2.9, .05, 1.0); r.rotateX(-.25); r.translate(0, 1.25, 0); L.push(PC(r, '#4d4f50'));
+  } else if (kind === 'garden') {
+    const green = variant === '1';
+    for (let i = 0; i < 7; i++) { L.push(BX(9, .16, .55, 0, .08, -3 + i * .95, '#4a3828')); if (green) L.push(BX(8.4, .26, .3, 0, .27, -3 + i * .95, i % 3 ? '#4f7d32' : '#6c8f3a')); }
+  } else if (kind === 'lada') {
+    const c = ['#e9e6de', '#8a1f1f', '#d8c9a0', '#2f5a3a', '#3a4f7a', '#bfc3c6'][+variant];
+    L.push(BX(4.0, .62, 1.6, 0, .6, 0, c), BX(2.0, .52, 1.44, -.25, 1.16, 0, '#2a3238'), BX(2.0, .07, 1.46, -.25, 1.45, 0, c), BX(.08, .3, 1.5, 2.02, .56, 0, '#b8bcbf'), BX(.08, .3, 1.5, -2.02, .56, 0, '#b8bcbf'), BX(.05, .14, .3, 2.03, .72, .55, '#fff6d0'), BX(.05, .14, .3, 2.03, .72, -.55, '#fff6d0'));
+    for (const [x, z] of [[1.3, .78], [1.3, -.78], [-1.3, .78], [-1.3, -.78]]) L.push(PC(new THREE.CylinderGeometry(.31, .31, .2, 12).rotateX(Math.PI / 2).translate(x, .31, z), '#1b1b1b'));
+  } else if (kind === 'garages') {
+    const R = T.rng(+variant + 7);
+    for (let i = 0; i < 9; i++) {
+      const x = -13 + i * 3.25, c = ['#7d5a44', '#5f6a6e', '#8a4a32', '#6e6650', '#4f5f4c', '#8c7f6a'][(R() * 6) | 0], d = ['#4a3a30', '#3d4a52', '#6e2f22', '#2f4a3a', '#5a5030'][(R() * 5) | 0];
+      L.push(BX(3.2, 2.4 + R() * .2, 6, x, 1.2, 0, c), BX(2.7, 2.05, .06, x, 1.05, 3.02, d), BX(3.3, .12, 6.5, x, 2.5, .1, '#2b2b2b'));
+    }
+  } else if (kind === 'wtower') {
+    L.push(PC(new THREE.CylinderGeometry(1.7, 2.3, 15, 14).translate(0, 7.5, 0), '#8e4a36'), PC(new THREE.CylinderGeometry(3.6, 3.0, 3.6, 16).translate(0, 16.8, 0), '#7c8286'), PC(new THREE.ConeGeometry(3.8, 1.8, 16).translate(0, 19.5, 0), '#5d6266'));
+    for (let i = 0; i < 4; i++) L.push(BX(.4, .7, .1, Math.cos(i * 1.57) * 2.0, 6 + i * 2.5, Math.sin(i * 1.57) * 2.0, '#2a2622'));
+  } else if (kind === 'chimney') {
+    for (let i = 0; i < 8; i++) L.push(PC(new THREE.CylinderGeometry(1.75 - (i + 1) * .12, 1.75 - i * .12, 7.5, 16).translate(0, 3.75 + i * 7.5, 0), i % 2 ? '#e8e2da' : '#b8342c'));
+    L.push(BX(14, 9, 22, -10, 4.5, 0, '#8a8478'), BX(14.4, .5, 22.4, -10, 9.2, 0, '#4a4a4a'));
+  } else if (kind === 'pylon') {
+    const col = '#8f979d', H = 29, base = 3.1, top = .85;
+    const legs = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+    for (const [a, b] of legs) L.push(beam(V(a * base, 0, b * base), V(a * top, H, b * top), .22, col));
+    for (let k = 0; k < 6; k++) {                       // lattice: rings + cross braces on the four faces
+      const y0 = k * H / 6, y1 = (k + 1) * H / 6, w0 = base + (top - base) * y0 / H, w1 = base + (top - base) * y1 / H;
+      for (const [a, b, c, d] of [[1, 1, 1, -1], [-1, 1, -1, -1], [1, 1, -1, 1], [1, -1, -1, -1]]) {
+        L.push(beam(V(a * w0, y0, b * w0), V(c * w1, y1, d * w1), .09, col), beam(V(c * w0, y0, d * w0), V(a * w1, y1, b * w1), .09, col));
+        if (k) L.push(beam(V(a * w0, y0, b * w0), V(c * w0, y0, d * w0), .1, col));
+      }
+    }
+    L.push(BX(.4, .45, 13.5, 0, 23.6, 0, col), BX(.4, .45, 8.6, 0, 27.6, 0, col), beam(V(0, H, 0), V(0, H + 2.2, 0), .2, col));
+    for (const [y, z] of [[23.4, 6.3], [23.4, -6.3], [27.4, 3.9], [27.4, -3.9]]) L.push(PC(new THREE.CylinderGeometry(.11, .11, 1.1, 6).translate(0, y - .55, z), '#3a4a5a'));
+  }
+  return (PROP[key] = merge(L));
+}
+const PYLON_WIRES = [[22.3, 6.3], [22.3, -6.3], [26.3, 3.9], [26.3, -3.9], [31.0, 0]];
+
 export class World {
   constructor(scene, renderer) {
     this.scene = scene; this.renderer = renderer;
@@ -317,6 +379,21 @@ export class World {
 
     // ---- land use per side ----
     for (const side of [-1, 1]) this.landUse(ch, side, R, reg, evs);
+    // ---- a high-voltage line marching alongside for a few km now and then ----
+    {
+      const seg = Math.floor(x0 / 7000), STEP = 280;
+      const nearBig = this.events.some(v => v.type === 'station' && v.big && Math.abs(v.x - x0) < 5500);
+      if (hash(seg, 77, this.seed) < .42 && !nearBig) {
+        const side = (reg.sea || reg.lake) ? 1 : hash(seg, 78, this.seed) < .5 ? -1 : 1, z = side * (150 + hash(seg, 79, this.seed) * 90), wl = [];
+        const ok = x => Math.floor(x / 7000) === seg && !this.events.some(v => (v.type === 'station' && Math.abs(v.x - x) < 1100) || (v.type === 'tunnel' && x > v.x0 - 200 && x < v.x1 + 200));
+        for (let x = Math.ceil(x0 / STEP) * STEP; x < x0 + C; x += STEP) {
+          if (!ok(x)) continue;
+          this.prop(group, 'pylon', x - x0, z, 0);
+          if (ok(x + STEP)) for (const [y, dz] of PYLON_WIRES) sag(wl, x - x0, x - x0 + STEP, z + dz, GROUND_Y + y, y > 30 ? 2.4 : 3.4);
+        }
+        if (wl.length) { const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(wl, 3)); const ls = new THREE.LineSegments(lg, this.wireMat); ls.userData.own = true; group.add(ls); }
+      }
+    }
     // ---- events ----
     for (const e of evs) {
       if (e.built && e.built !== k && this.chunks.has(e.built)) continue;
@@ -352,6 +429,8 @@ export class World {
           }
           for (let i = 0; i < 6; i++) ch.trees.push([R() < .6 ? 'birch' : 'poplar', px + R() * 100, side * (zIn + 15 + R() * 60), 8 + R() * 8, R() * 6, R()]);
           if (R() < .25 * dens) for (let i = 0; i < 2; i++) ch.houses.push([px + R() * 100, side * (zIn + 20 + R() * 12), side < 0 ? 0 : Math.PI, R()]);
+          if (R() < .045 * (.4 + dens)) this.prop(ch.group, 'chimney', px + 50, side * (280 + R() * 220), R() * 6);
+          if (R() < .12) this.prop(ch.group, 'garages:' + ((R() * 3) | 0), px + 50, side * (zIn + 22 + R() * 10), side < 0 ? 0 : Math.PI);
           continue;
         }
       }
@@ -373,6 +452,8 @@ export class World {
         // tree line at the end of the field
         for (let i = 0; i < 18; i++) ch.trees.push([pick(), px + R() * 100, side * (300 + R() * 60), 12 + R() * 10, R() * 6, R()]);
         if (use === 'field' && S !== 'winter' && R() < .35) for (let i = 0; i < 6; i++) this.hayBale(ch.group, px + R() * 100, side * (zIn + 20 + R() * 120), R);
+        if (use === 'meadow' && S !== 'winter' && R() < .3) { const n = 3 + (R() * 6 | 0), cx = px + 15 + R() * 70, cz = side * (zIn + 28 + R() * 90), v = (R() * 3) | 0; for (let i = 0; i < n; i++) this.prop(ch.group, 'cow:' + (R() < .7 ? v : (R() * 3) | 0), cx + (R() - .5) * 26, cz + (R() - .5) * 18, R() * 6.28, .95 + R() * .1); }
+        if (use === 'meadow' && R() < .22) for (let i = 0, n = 2 + (R() * 4 | 0); i < n; i++) this.prop(ch.group, 'stog:' + ((R() * 3) | 0), px + R() * 100, side * (zIn + 30 + R() * 160), R() * 6, .8 + R() * .4);
       } else if (use === 'village') {
         const n = 3 + (R() * 5 | 0), roadZ = side * (zIn + 18 + R() * 30);
         this.dirtRoad(ch.group, px, roadZ);
@@ -382,6 +463,10 @@ export class World {
         for (let i = 0; i < n2; i++) { const hx = px + 14 + i * (85 / n2), hz = roadZ - side * (9 + R() * 3); ch.houses.push([hx, hz, side < 0 ? Math.PI : 0, R()]); this.fence(ch.group, hx, hz + side * 6, 10); if (R() < .5) ch.trees.push([R() < .5 ? 'birch' : 'bush', hx - 4, hz - side * 5, 4 + R() * 8, R() * 6, R()]); }
         for (let i = 0; i < 3; i++) { const sx = px + R() * 100, sz = roadZ + side * (24 + R() * 10); const sh = new THREE.Mesh(new THREE.BoxGeometry(3 + R() * 2, 2.2, 3), (this._shedMat = this._shedMat || std({ color: '#5e4a36', roughness: .9 }))); sh.position.set(sx, GROUND_Y + 1.1, sz); sh.castShadow = true; sh.userData.own = true; ch.group.add(sh); }
         for (let i = 0; i < 8; i++) ch.trees.push([pick(), px + R() * 100, side * (zIn + 70 + R() * 200), 12 + R() * 10, R() * 6, R()]);
+        if (R() < .55) this.prop(ch.group, 'well', px + 10 + R() * 80, roadZ - side * 3.2, R() * 6);
+        if (S !== 'winter' && R() < .7) this.prop(ch.group, 'garden:' + (S === 'summer' || S === 'spring' ? 1 : 0), px + 15 + R() * 70, roadZ + side * (40 + R() * 6), 0);
+        if (R() < .55) this.prop(ch.group, 'wood', px + R() * 100, roadZ + side * 17.5, side < 0 ? 0 : Math.PI);
+        if (R() < .45) this.prop(ch.group, 'lada:' + ((R() * 6) | 0), px + 5 + R() * 90, roadZ + side * .4, (R() < .5 ? 0 : Math.PI) + (R() - .5) * .15);
         if (R() < .2) this.church(ch.group, px + 50, roadZ + side * 60, R);
       } else if (use === 'town') {
         if (R() < .5) ch.blocks.push([px + 50, side * (60 + R() * 60), side < 0 ? 0 : Math.PI]);
@@ -389,6 +474,9 @@ export class World {
         for (let i = 0; i < 3; i++) ch.houses.push([px + R() * 100, side * (zIn + 22 + R() * 25), side < 0 ? 0 : Math.PI, R()]);
         for (let i = 0; i < 10; i++) ch.trees.push([R() < .6 ? 'birch' : 'poplar', px + R() * 100, side * (zIn + 15 + R() * 120), 9 + R() * 8, R() * 6, R()]);
         if (R() < .35) this.concreteFence(ch.group, px, side * (zIn + 4), 100);
+        if (R() < .25) this.prop(ch.group, 'garages:' + ((R() * 3) | 0), px + 50, side * (zIn + 48 + R() * 25), side < 0 ? 0 : Math.PI);
+        for (let i = 0; i < 2; i++) if (R() < .3) this.prop(ch.group, 'lada:' + ((R() * 6) | 0), px + R() * 100, side * (zIn + 11 + R() * 8), R() * 6.28);
+        if (R() < .05) this.prop(ch.group, 'wtower', px + R() * 100, side * (zIn + 70 + R() * 90), 0);
       } else if (use === 'sea' || use === 'lake') {
         if (!ch.waterDone) { ch.waterDone = true; const w = new THREE.Mesh(new THREE.PlaneGeometry(C + 2, 5000), this.mats.water); w.rotation.x = -Math.PI / 2; w.position.set(C / 2, GROUND_Y - .3, side * (2500 + 40)); w.userData.own = true; ch.group.add(w); const beach = new THREE.Mesh(new THREE.PlaneGeometry(C + 2, 30), std({ color: use === 'sea' ? '#b9ab8a' : '#8a8270', roughness: 1 })); beach.rotation.x = -Math.PI / 2; beach.position.set(C / 2, GROUND_Y - .1, side * 30); beach.userData.own = true; ch.group.add(beach); }
         for (let i = 0; i < 4; i++) ch.trees.push([pick(), px + R() * 100, side * (zIn + R() * 10), 8 + R() * 8, R() * 6, R()]);
@@ -405,6 +493,7 @@ export class World {
     const m = new THREE.Mesh(geo, this.fieldMat(pack)); m.receiveShadow = true; m.userData.own = true; g.add(m);
   }
   fieldMat(pack) { const k = pack.map.uuid; this._fm = this._fm || {}; if (!this._fm[k]) { const mp = pack.map.clone(), nm = pack.normalMap.clone(); mp.repeat.set(4, 8); nm.repeat.set(4, 8); mp.needsUpdate = nm.needsUpdate = true; this._fm[k] = std({ map: mp, normalMap: nm, roughness: .95 }); } return this._fm[k]; }
+  prop(g, key, x, z, ry = 0, sc = 1) { const m = new THREE.Mesh(propGeo(key), this.mats.vcol); m.position.set(x, GROUND_Y, z); m.rotation.y = ry; if (sc !== 1) m.scale.setScalar(sc); m.castShadow = true; m.receiveShadow = true; g.add(m); return m; }
   hayBale(g, x, z, R) { const m = new THREE.Mesh(this._bale || (this._bale = new THREE.CylinderGeometry(.8, .8, 1.3, 14)), this._baleM || (this._baleM = std({ color: '#c9a95a', roughness: 1 }))); m.rotation.z = Math.PI / 2; m.rotation.y = R() * 3; m.position.set(x, GROUND_Y + .8, z); m.castShadow = true; g.add(m); }
   boulder(g, x, z, s, R) { const geo = this._rockG || (this._rockG = jitter(new THREE.IcosahedronGeometry(1, 1), .5, 3)); const m = new THREE.Mesh(geo, this.mats.rock); m.scale.set(s, s * .6, s * (.8 + R() * .5)); m.rotation.y = R() * 6; m.position.set(x, GROUND_Y + s * .2, z); m.castShadow = true; m.receiveShadow = true; g.add(m); }
   dirtRoad(g, px, z) { const m = new THREE.Mesh(new THREE.PlaneGeometry(100, 4), this._dirt || (this._dirt = std({ color: '#7a6a52', roughness: 1, map: T.gravel().map }))); m.rotation.x = -Math.PI / 2; m.position.set(px + 50, GROUND_Y + .04, z); m.receiveShadow = true; g.add(m); }
