@@ -42,10 +42,23 @@ export class Sound {
     const ac = this.ac, o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(freq, t0); if (glide) o.frequency.linearRampToValueAtTime(freq * glide, t0 + dur);
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(gain, t0 + .01); g.gain.exponentialRampToValueAtTime(.0001, t0 + dur); o.connect(g); g.connect(dest); o.start(t0); o.stop(t0 + dur + .05);
   }
+  // The rail joint used to be a sharp "ding-dang" click; now it is a creak: a dull thump from the bogie and a two-part
+  // "ga-zhi" of stick-slip friction (a sawtooth whose pitch wobbles fast, through a narrow band-pass), a different one every time.
   clack(gain, pan = 0, bright = 1) {
-    if (!this.ready) return; const t = this.ac.currentTime;
-    this.burst(t, .07, 1800 * bright, 1.2, gain * .6, 'bandpass', this.trainBus, this.white, pan);
-    this.burst(t, .16, 140, 1.0, gain * 1.2, 'lowpass', this.trainBus, this.brown, pan);
+    if (!this.ready) return; const ac = this.ac, t = ac.currentTime;
+    this.burst(t, .14, 110, 1.0, gain * .5, 'lowpass', this.trainBus, this.brown, pan);
+    const part = (t0, f0, f1, dur, k) => {
+      const o = ac.createOscillator(), lfo = ac.createOscillator(), lg = ac.createGain(), f = ac.createBiquadFilter(), g = ac.createGain();
+      o.type = 'sawtooth'; o.frequency.setValueAtTime(f0, t0); o.frequency.linearRampToValueAtTime(f1, t0 + dur);
+      lfo.type = 'sine'; lfo.frequency.value = 30 + Math.random() * 22; lg.gain.value = f0 * .22; lfo.connect(lg); lg.connect(o.frequency);
+      f.type = 'bandpass'; f.frequency.setValueAtTime(700 + Math.random() * 500 * bright, t0); f.frequency.linearRampToValueAtTime(900 + Math.random() * 700, t0 + dur); f.Q.value = 2.6;
+      g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(gain * k, t0 + .025); g.gain.setValueAtTime(gain * k * .8, t0 + dur * .6); g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
+      let out = g; if (pan) { const p = ac.createStereoPanner(); p.pan.value = pan; g.connect(p); out = p; }
+      o.connect(f); f.connect(g); out.connect(this.trainBus); o.start(t0); lfo.start(t0); o.stop(t0 + dur + .05); lfo.stop(t0 + dur + .05);
+    };
+    const d1 = .13 + Math.random() * .08, d2 = .16 + Math.random() * .1, base = 130 + Math.random() * 70;
+    part(t + .02, base, base * .8, d1, .5);                                 // "ga": falling
+    part(t + .02 + d1 * .9, base * 1.25, base * 1.55, d2, .42);            // "zhi": rising
   }
 
   // per-frame: speed m/s, dist m, env {tunnel, bridge, freight, crossing}

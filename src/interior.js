@@ -492,6 +492,7 @@ export function endDoor(g, x, cz, P, dir = 1, bellows = false) {
   const leaf = doorPanel(DW - .02, DH - .02, [.12, 1.0, DW - .14, 1.78], std({ color: '#c7c2b4', roughness: .45 }), glass, 1);
   leaf.rotation.y = -dir * Math.PI / 2; leaf.position.set(x - dir * .02, .01, dir > 0 ? zl + .01 : zr - .01); g.add(leaf);
   // the gangway to the next car (drawn by the car whose front end it is): a rubber bellows tunnel, steel bridge plates, a dim lamp
+  let cap = null;
   if (bellows) {
     const z0 = Math.min(-.45, cz - .45), z1 = Math.max(.45, cz + .45), zc = (z0 + z1) / 2, w = z1 - z0, xc = x + GW / 2;
     const belM = signMat(256, 256, (c, W, H) => { c.fillStyle = '#1b1b1c'; c.fillRect(0, 0, W, H); for (let i = 0; i < W; i += 26) { const gr = c.createLinearGradient(i, 0, i + 26, 0); gr.addColorStop(0, '#2c2c2e'); gr.addColorStop(.5, '#0f0f10'); gr.addColorStop(1, '#2c2c2e'); c.fillStyle = gr; c.fillRect(i, 0, 26, H); } });
@@ -502,10 +503,13 @@ export function endDoor(g, x, cz, P, dir = 1, bellows = false) {
     box(g, GW * .62, .025, w - .1, plate, x + GW * .3, .012, zc, { cast: false }); box(g, GW * .5, .02, w - .14, plate, x + GW * .72, .03, zc, { cast: false });
     box(g, GW + .1, .03, w + .1, std({ color: '#0c0c0c', roughness: 1 }), xc, -.02, zc, { cast: false });
     for (let i = 1; i < 5; i++) for (const zz of [z0, z1]) box(g, .025, 2.18, .035, std({ color: '#242426', roughness: .8 }), x + i * GW / 5, 1.09, zz, { cast: false });
+    // the far end of the tunnel: closed with a rubber wall while no car stands behind it (main.js hides it when the next car is shown),
+    // otherwise sitting down hides the next car and you look straight through the open bellows into the sky
+    cap = add(g, new THREE.PlaneGeometry(w + .06, 2.2), belM, x + GW - .03, 1.1, zc, { ry: -Math.PI / 2, cast: false });
     const lamp = add(g, new THREE.BoxGeometry(.22, .03, .1), std({ color: '#fff', emissive: '#ffe2b0', emissiveIntensity: .7 }), xc, 2.17, zc, { cast: false }); void lamp;
   }
   const closed = leaf.rotation.y;
-  return { leaf, closed, x, z: cz, k: 0 };
+  return { leaf, closed, x, z: cz, k: 0, cap };
 }
 function titan(g, x, z, P, ry = 0, sc = 1) {
   // samovar-style boiler with a chrome tap (its tap points along local −x)

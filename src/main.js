@@ -9,6 +9,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { LINES, CARS, STAFF, MENU, mkRoute, routeAt, geoAt, sunPos, seasonOf, REGIONS, clamp, lerp, curveAt, bendOffsets } from './data.js';
 import * as T from './tex.js';
 import { buildInterior, buildDiner, updateRain, HW, GW } from './interior.js';
+import { buildHall, HALL } from './hall.js';
 import { World } from './world.js';
 import { buildTrain, makeFreight, setTrainLights } from './train.js';
 import { makePerson, tray, scanner, teaGlass } from './people.js';
@@ -91,7 +92,7 @@ const seedPart = () => { const r = Math.random; for (let i = 0; i < RN; i++) { c
 seedPart();
 
 // ---------------- runtime state ----------------
-let view = 'cabin', stage = 'idle', ride = null, scn = null;   // scn = scripted scene
+let view = 'cabin', stage = 'idle', ride = null, scn = null, hall = null;   // scn = scripted scene
 let dist = 0, speed = 0, rideT = 0, last = performance.now(), NOW = 0;
 let weather = 'clear', season = 'summer';
 const look = { yaw: 0, pitch: -.08, fov: 62, drag: false, turn: 0, turnTarget: null, orbitAz: .75, orbitEl: .16, orbitR: 34, autoOrbit: true };
@@ -191,6 +192,7 @@ function updateCamera(dt) {
   const moving = speed > .5;
   if (scn && scn.cam) { scn.cam(dt); return; }
   if (plat) { platCamera(dt); return; }
+  if (hall) { hallCamera(dt); return; }
   if (view === 'cabin' && interior) {
     const e = interior.eye, vib = moving ? Math.min(1, speed / 40) : 0;
     const bobY = Math.sin(NOW * 7.3) * .0025 * vib + Math.sin(NOW * 1.3) * .004 * vib, bobX = Math.sin(NOW * 2.1) * .004 * vib;
@@ -267,8 +269,9 @@ const easeIO = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 const NATIVE_MOUSE = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.mouse);
 const ml = { on: false, want: true, gesture: false, failed: false, told: false };
 let lastPT = 'mouse';                                   // what the last touch on the scene was made with: mouse / touch / pen
-function mlAllowed() { return !!ride && (stage === 'riding' || stage === 'arrived') && view === 'cabin' && !scn && !document.querySelector('dialog[open]') && !$('#map').classList.contains('on'); }
+function mlAllowed() { return !!ride && (stage === 'riding' || stage === 'arrived' || (stage === 'boarding' && !!hall)) && view === 'cabin' && !scn && !document.querySelector('dialog[open]') && !$('#map').classList.contains('on'); }
 function lookDelta(dx, dy) {
+  if (hall) { hall.yaw -= dx * .0032; hall.pitch = clamp(hall.pitch - dy * .0028, -1.1, .9); return; }
   if (plat) { plat.yaw -= dx * .0032; plat.pitch = clamp(plat.pitch - dy * .0028, -1.1, .9); return; }
   if (view === 'cabin' && walk) { walk.yaw -= dx * .0032; walk.pitch = clamp(walk.pitch - dy * .0028, -1.1, .9); walk.turnTo = undefined; }
   else if (view === 'cabin') { look.yaw = clamp(look.yaw - dx * .0028, -2.4, 2.0); look.pitch = clamp(look.pitch - dy * .0024, -.9, .7); }
@@ -315,7 +318,8 @@ function mlTick() {
 const fingers = new Map();                               // touches on the scene: id → last position
 let pinch = null;
 function dragLook(dx, dy, k = 1) {
-  if (plat) { plat.yaw -= dx * .0045 * k; plat.pitch = clamp(plat.pitch - dy * .0035 * k, -1.1, .9); }
+  if (hall) { hall.yaw -= dx * .0045 * k; hall.pitch = clamp(hall.pitch - dy * .0035 * k, -1.1, .9); }
+  else if (plat) { plat.yaw -= dx * .0045 * k; plat.pitch = clamp(plat.pitch - dy * .0035 * k, -1.1, .9); }
   else if (view === 'cabin' && walk) { walk.yaw -= dx * .0045 * k; walk.pitch = clamp(walk.pitch - dy * .0035 * k, -1.1, .9); walk.turnTo = undefined; }
   else if (view === 'cabin') { look.yaw = clamp(look.yaw - dx * .004 * k, -2.4, 2.0); look.pitch = clamp(look.pitch - dy * .003 * k, -.9, .7); }
   else { look.orbitAz -= dx * .005 * k; look.orbitEl = clamp(look.orbitEl + dy * .004 * k, .02, 1.3); }
@@ -355,7 +359,7 @@ function act(k) {
   sound.init();
   if (k === 'k') { blindT = blindT > .5 ? 0 : 1; sound.blind && sound.blind(); }
   else if (k === 't') { if (!walk) drinkTea(); }
-  else if (k === 'e') { if (plat) { if (plat.near) boardAgain(); else if (plat.nearV) openStall(); else if (plat.nearT) openTransfer(); else if (plat.nearU) openUnderpass(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
+  else if (k === 'e') { if (hall) hallUse(); else if (plat) { if (plat.near) boardAgain(); else if (plat.nearV) openStall(); else if (plat.nearT) openTransfer(); else if (plat.nearU) openUnderpass(); else sub('', '走到车门口再按 E 上车', 2.5); } else if (walk) walkUse(); else if (!eatToggle()) sub('', '桌上没有吃的。按 M 点餐，或者 Shift 起身去售货机', 3); }
   else if (k === 'shift') { if (plat) sub('', plat.near ? '按 E 回到车上' : '你在站台上——走回车门口按 E 上车', 2.5); else toggleWalk(); }
   else if (k === 'p') openPlanner();
   else if (k === 'f') cycleTS();
@@ -406,9 +410,9 @@ function setView(v) {
   applyVisibility();
 }
 function applyVisibility() {
-  const inside = (scn ? scn.inside : view === 'cabin' && !plat);
-  interiorRoot.visible = inside; if (train) train.visible = !inside;
-  rain.visible = weather === 'rain'; snow.visible = weather === 'snow';
+  const inside = (scn ? scn.inside : view === 'cabin' && !plat && !hall);
+  interiorRoot.visible = inside; if (train) train.visible = !inside && !hall;
+  rain.visible = weather === 'rain' && !hall; snow.visible = weather === 'snow' && !hall;
 }
 document.querySelectorAll('#views button[data-v]').forEach(b => b.onclick = () => { sound.init(); setView(b.dataset.v); });
 $('#fs').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); };
@@ -1018,6 +1022,9 @@ function layoutCars(show = true) {
   if (walk) { walk.nbF = walk.nbR = null; }
   if (show && walk) for (const sd of ['F', 'R']) { const n = neighbour(sd); if (!n) continue; n.api.group.position.x = n.off; n.api.group.visible = true; carLights(n.api, false); keep.add(n.api.group); walk['nb' + sd] = n; }
   for (const a of [dine ? dine.home : interior, ...carCache.values()]) if (a && !keep.has(a.group)) { a.group.visible = false; a.group.position.x = 0; }
+  // every front gangway is closed at its far end unless the car behind it is on show
+  for (const a of [interior, dine && dine.home, ...carCache.values()]) { const cp = a && a.endDoors && a.endDoors.front && a.endDoors.front.cap; if (cp) cp.visible = true; }
+  if (walk) { const cp = c.endDoors && c.endDoors.front && c.endDoors.front.cap; if (cp && walk.nbF) cp.visible = false; if (walk.nbR) { const q = walk.nbR.api.endDoors.front.cap; if (q) q.visible = false; } }
 }
 function crossTo(n) {
   const W = walk, c = consist();
@@ -1456,6 +1463,62 @@ function drinkTick(dt) {
 
 // ---------------- ride lifecycle ----------------
 let previewRoute = null;
+// ---------------- the station hall: every ride starts at the entrance; find the ticket gate, have the ticket checked, go to the platform ----------------
+const HALL_AT = new THREE.Vector3(0, 0, 300);              // the hall stands apart from the track, closed in: nothing of the world shows
+function hallStart(route) {
+  const dm = Math.round(ride.clock0 || 0) % 1440, st = route.a;
+  const api = buildHall({ night: nightK > .5, stRu: st.name.replace(/ \(.+\)/, ''), stZh: st.zh, dep: String(Math.floor(dm / 60)).padStart(2, '0') + ':' + String(dm % 60).padStart(2, '0'), destRu: route.b.name.replace(/ \(.+\)/, ''), trainName: route.day ? route.train : (TRAIN_NAME[route.line.id] || 'Россия'), plat: String(1 + (route.a.id.length * 3 + (ride.car ? ride.car.length : 0)) % 6) });
+  api.group.position.copy(HALL_AT); scene.add(api.group);
+  hall = { api, route, x: HALL.START.x, z: HALL.START.z, yaw: HALL.START.yaw, pitch: -.03, vel: new THREE.Vector3(), bob: 0, hintS: '', near: null, busy: false, t: 0 };
+  applyVisibility(); ml.want = true; fade(false);
+  sub('Добро пожаловать на вокзал!', `欢迎来到${st.zh}站。穿过大厅，找到前方的检票口（闸机），按 E 检票，再去站台上车。WASD 走动，鼠标转头`, 9);
+}
+function hallEnd() {
+  if (!hall) return;
+  scene.remove(hall.api.group); hall.api.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach(m => { for (const k of ['map', 'emissiveMap']) m[k] && m[k].dispose(); m.dispose(); }); } });
+  hall = null; $('#walkHint').classList.remove('on'); applyVisibility();
+}
+function hallCamera(dt) {
+  const sp = Math.min(1, Math.hypot(hall.vel.x, hall.vel.z) / 1.5);
+  camera.position.set(HALL_AT.x + hall.x, 1.62 + Math.sin(hall.bob * 2) * .022 * sp, HALL_AT.z + hall.z);
+  camera.rotation.set(hall.pitch, hall.yaw, Math.sin(hall.bob) * .004 * sp, 'YXZ');
+  camera.fov += (look.fov - camera.fov) * Math.min(1, dt * 6); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+}
+function hallTick(dt) {
+  if (!hall) return;
+  if (!ride || stage !== 'boarding') { hallEnd(); return; }
+  const H = hall, A = H.api; H.t += dt; A.update(dt, H.t);
+  if (!H.busy) {
+    const f = clamp((keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - pad.y, -1, 1), sd = clamp((keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + pad.x, -1, 1);
+    const fx = -Math.sin(H.yaw), fz = -Math.cos(H.yaw), rx = Math.cos(H.yaw), rz = -Math.sin(H.yaw), run = keys.ShiftLeft || keys.ShiftRight ? 1.6 : 1;
+    const tx = (fx * f + rx * sd) * 1.5 * run, tz = (fz * f + rz * sd) * 1.5 * run;
+    H.vel.x += (tx - H.vel.x) * Math.min(1, dt * 8); H.vel.z += (tz - H.vel.z) * Math.min(1, dt * 8);
+    const c = A.clamp(H.x + H.vel.x * dt, H.z + H.vel.z * dt, H.z); H.x = c.x; H.z = c.z;
+    const sp = Math.hypot(H.vel.x, H.vel.z), step = dt * sp * 5.2; H.bob += step;
+    if (sp > .3 && Math.floor(H.bob / Math.PI) !== Math.floor((H.bob - step) / Math.PI)) sound.step(.45);
+  }
+  // after the gate: the lane closes behind me
+  if (A.passed && !A.crossed && H.z < HALL.GATE_Z - 1.1) { A.crossed = true; A.closeLane(); A.lane = -1; sub('', '检票通过。往前走，从正前方的玻璃门去站台，按 E 出站台上车', 5); }
+  H.near = null;
+  if (!A.passed) HALL.LANES.forEach((lx, i) => { if (Math.abs(H.x - lx) < .55 && H.z > HALL.GATE_Z + .8 && H.z < HALL.GATE_Z + 2.4) H.near = { lane: i }; });
+  const atDoor = Math.abs(H.x - HALL.DOOR_X) < 3.2 && H.z < HALL.DOOR_Z + 1.9;
+  const hs = H.busy ? '' : H.near ? 'E 在闸机上刷票检票' : atDoor ? (A.passed ? 'E 去站台，上车' : 'E 去站台（要先检票）') : '';
+  if (hs !== H.hintS) { H.hintS = hs; $('#walkHint').textContent = hs; $('#walkHint').classList.toggle('on', !!hs); }
+}
+function hallUse() {
+  const H = hall; if (!H || H.busy) return; const A = H.api;
+  if (H.near) {
+    H.busy = true; H.vel.set(0, 0, 0); const i = H.near.lane;
+    sub('Приложите билет к считывателю.', '把车票贴在读卡器上……', 3); if (S.tts) say('Приложите билет к считывателю.');
+    setTimeout(() => { if (!hall) return; sound.beep(true); A.openLane(i); A.passed = true; H.busy = false; sub('Проходите!', '检票通过，绿灯亮了——从闸机中间走过去', 4); }, 900);
+  } else if (Math.abs(H.x - HALL.DOOR_X) < 3.2 && H.z < HALL.DOOR_Z + 1.9) {
+    if (!A.passed) { sound.beep(false); sub('Сначала пройдите контроль.', '还没检票。先回到检票口，在闸机上刷票', 3); return; }
+    H.busy = true; $('#walkHint').classList.remove('on'); fade(true); sound.step(.8);
+    const r = H.route; setTimeout(() => { hallEnd(); if (ride && stage === 'boarding' && ride.route === r) boardingScene(r); }, 700);
+  } else sub('', A.passed ? '往前走，从玻璃门去站台' : '前方的闸机就是检票口，走到闸机前按 E 刷票', 2.5);
+}
+
+
 // ---------------- a ride survives closing the tab / app: it is saved every few seconds and picked up again on the next launch ----------------
 // While closed, the train keeps running on real time: on reopening the ride jumps ahead, focus minutes in the gap count, and if the
 // train has arrived meanwhile the ride is settled as arrived.
@@ -1822,10 +1885,11 @@ function startRide() {
   setupInterior(car.id); setupTrain(r, car.id); prepareWorld(r);
   weather = pickWeather(); applyVisibility();
   stage = 'boarding'; $('#plan').classList.add('hide'); $('#toggle').style.display = 'block'; $('#hud').style.display = 'block'; $('#go').textContent = '下车（放弃行程）';
-  fade(true); setTimeout(() => { if (ride && stage === 'boarding' && ride.route === r) boardingScene(r); }, 650);
+  fade(true); setTimeout(() => { if (ride && stage === 'boarding' && ride.route === r) hallStart(r); }, 650);
 }
 function abandonRide() { if (!ride) return; scn = null; finishRide(false); }
 function finishRide(arrived) {
+  hallEnd();
   if (plat) leavePlatform();
   resetCars();
   const r = ride.route, car = CAR(ride.car);
@@ -2122,7 +2186,7 @@ function step(now) {
     tunnelK += (tunTarget - tunnelK) * Math.min(1, dt * 3);
     const crossingNear = world.events.some(e => e.type === 'crossing' && Math.abs(e.x - dist) < 600);
     world.update(dt, dist, speed, { crossingNear }); world.animatePeople(dt);
-    curveTick(dt); drinkTick(dt); movesTick(dt); eatTick(dt); walkTick(dt); platTick(dt); vendorTick(); farTrainTick(dt); stationLightTick(dt); interiorRoot.rotation.x = scn && !scn.inside ? 0 : body.roll; if (train) train.rotation.x = body.roll * .8;
+    curveTick(dt); drinkTick(dt); movesTick(dt); eatTick(dt); walkTick(dt); platTick(dt); hallTick(dt); vendorTick(); farTrainTick(dt); stationLightTick(dt); interiorRoot.rotation.x = scn && !scn.inside ? 0 : body.roll; if (train) train.rotation.x = body.roll * .8;
     if (train && train.userData.update) train.userData.update(dt, speed);
     updateSky(dt);
     sound.update(dt, speed, dist, { curve: Math.abs(body.k), tunnel: tunnelK, bridge: ev && ev.type === 'bridge', welded: ride && ride.route.line.id === 'okt' });
@@ -2388,4 +2452,4 @@ async function boot() {
 setTimeout(boot, 50);
 
 // debug hooks
-window.__rzd = { farZ, openTransfer, openUnderpass, get farTrains() { return farTrains; }, get underpass() { return underpass; }, get freight() { return freight; }, spawnFreight, passThrough, layoutCars, dinerOrder, sitDine, endDine, openStall, consist, cur, get visit() { return visit; }, get dineOrder() { return dineOrder; }, get vendor() { return vendor; }, get stage() { return stage; }, get train() { return train; }, getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, get cig() { return cig; }, cigStart: () => cigStart(), act: k => act(k), askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
+window.__rzd = { get hall() { return hall; }, hallUse, hallStart, farZ, openTransfer, openUnderpass, get farTrains() { return farTrains; }, get underpass() { return underpass; }, get freight() { return freight; }, spawnFreight, passThrough, layoutCars, dinerOrder, sitDine, endDine, openStall, consist, cur, get visit() { return visit; }, get dineOrder() { return dineOrder; }, get vendor() { return vendor; }, get stage() { return stage; }, get train() { return train; }, getOffBtn, stepOut, boardAgain, stopNow, get plat() { return plat; }, get cig() { return cig; }, cigStart: () => cigStart(), act: k => act(k), askBox, saveRide, resumeRide, ml, lockMouse, unlockMouse, lookDelta, run: (sec, fps = 30) => { for (let i = 0; i < sec * fps; i++) step(last + 1000 / fps); }, drinkTea: (...a) => drinkTea(...a), toggleWalk: () => toggleWalk(), walkGoTo: id => walkGoTo(id), walkUse: () => walkUse(), get walk() { return walk; }, get foods() { return foods; }, get eating() { return eating; }, eatToggle: () => eatToggle(), staffVisit: (k, e) => staffVisit(k, e), orderMeal: () => orderMeal(), openPlanner: () => openPlanner(), planner, autoPlan: () => planner, keys, vendBuy: id => vendBuy(SNACKS.find(s => s.id === id)), useTitan: () => useTitan(), get readProp() { return readProp; }, makeDish, fillSelects: () => fillSelects(), refreshPreview: () => refreshPreview(), finishRide: a => finishRide(a), setSleep: (a, b) => setSleep(a, b), get lapOut() { return lapOut; }, get drink() { return drink; }, get composer() { return composer; }, get bloom() { return bloom; }, get grade() { return grade; }, sun, hemi, get S() { return S; }, get ride() { return ride; }, get scn() { return scn; }, get world() { return world; }, get interior() { return interior; }, scene, camera, renderer, setView, startRide, staff: id => staffVisit(id === 'inspect' ? 'inspect' : 'staff', STAFF.find(s => s.id === id)), jump: sec => { if (ride) ride.t = sec; }, freight: k => spawnFreight(k), walker: () => { walkAcc = 99; }, previewTrain: cls => { setupTrain(previewRoute || currentRoute(), cls); applyVisibility(); }, setWeather: w => { weather = w; applyVisibility(); }, look, sound };
