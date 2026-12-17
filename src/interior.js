@@ -153,6 +153,19 @@ function infoDisplay(w = 1024, h = 128) {
   };
 }
 
+// ---- my suitcase: origin at the centre of the body (standing: .38 wide x .55 tall x .22 deep, wheels below) ----
+export function suitcase(col = '#2f3f55') {
+  const g = new THREE.Group(), shell = std({ color: col, roughness: .45 }), dark = std({ color: '#1c1d20', roughness: .6, metalness: .3 }), chrome = std({ color: '#c8cdd2', metalness: 1, roughness: .25 });
+  rbox(g, .38, .55, .22, .045, shell, 0, 0, 0);
+  for (const x of [-.11, 0, .11]) box(g, .014, .48, .008, dark, x, 0, .111, { cast: false });
+  box(g, .16, .022, .035, dark, 0, .286, 0);                                             // top carry handle
+  for (const x of [-.08, .08]) box(g, .012, .16, .012, chrome, x, .36, -.06, { cast: false });   // telescopic pull rod
+  box(g, .2, .02, .03, dark, 0, .44, -.06);
+  for (const x of [-.15, .15]) add(g, new THREE.CylinderGeometry(.03, .03, .035, 12), dark, x, -.3, -.07, { rz: Math.PI / 2 });
+  rbox(g, .1, .06, .01, .004, std({ color: '#e8e3d6', roughness: .6 }), .1, .17, .113, { cast: false });   // luggage tag
+  return g;
+}
+
 // ---- palettes per class ----
 function palette(cls) {
   if (cls === 'seat') return {
@@ -272,6 +285,8 @@ export function buildInterior(cls, opt = {}) {
     eye = new THREE.Vector3(-.1, 1.2, zL - .25); table = new THREE.Vector3(.65, .755, zL - .12);
     doorStand = new THREE.Vector3(.8, 0, -.05); doorFace = -Math.PI / 2 - .3; baseYaw = .32; doorYaw = -1.2;
     corridor = { z: 0, x0: X1 - 1, x1: X0 + 1 };
+    // where my suitcase can be: standing in the aisle when I board, on the glass rack, or on the floor by my seats
+    api.lugSpots = { aisle: { x: 1.3, y: 0, z: -.1, ry: .5, flat: false }, rack: { x: .75, y: 1.97, z: -(HW - .25), ry: Math.PI / 2, flat: true }, under: { x: .81, y: 0, z: -.62, ry: Math.PI / 2, flat: true } };
   } else {
     // compartments / bays of length 2.0 (plac 1.9)
     const B = cls === 'plac' ? 1.9 : 2.1;
@@ -286,9 +301,10 @@ export function buildInterior(cls, opt = {}) {
     for (const w of winsR) windows.push(windowAt(g, 1, (w.x0 + w.x1) / 2, w.x1 - w.x0, w.y0, w.y1, P, { noSill: cls === 'plac' }));
     for (const sd of [-1, 1]) box(g, LEN, .55, .03, P.panel, (X0 + X1) / 2, .32, sd * (HW - .015), { cast: false });
     const myBay = Math.floor(nb / 2), sv = cls === 'sv';
-    const tk = Math.min(nb - 2, myBay + 2);              // the boiler stands by bay tk (plac: in place of its side berths; kupe/sv: on the corridor wall after it)
+    const tk = 0;              // the boiler stands by bay tk (plac: in place of its side berths; kupe/sv: on the corridor wall after it)
     for (let i = 0; i < nb; i++) {
       const c = bx0 + B * (i + .5), xa = c - B / 2, xb = c + B / 2;
+      if (i === nb - 1 && nb >= 4) { toiletBay(g, P, cls, xa, xb, c, zPart, lamps); api.wcX = c; continue; }
       // partitions (between bays) from window wall to zPart
       for (const px of [xa]) { box(g, .045, 2.12, zPart + HW, P.wall, px, 1.06, (zPart - HW) / 2); rbox(g, .07, .05, zPart + HW, .02, P.trimMat, px, 2.13, (zPart - HW) / 2, { cast: false }); }
       const bw = sv ? .74 : .62;
@@ -314,7 +330,7 @@ export function buildInterior(cls, opt = {}) {
         add(g, new THREE.CylinderGeometry(.008, .008, .06, 6), hookM, hx + sd * .03, 1.42, zPart - .25, { rz: Math.PI / 2, cast: false });
         if ((i * 3 + (sd > 0 ? 1 : 0)) % 3 !== 0 && !(i === myBay && sd > 0)) { const coat = rbox(g, .07, .45, .34, .035, std({ color: coatCols[(i + (sd > 0 ? 2 : 0)) % 5], roughness: .95 }), hx + sd * .17, 1.2, zPart - .25); coat.rotation.z = sd * .04; }
       }
-      for (let k = 0; k < 2; k++) if ((i + k) % 3 !== 2) rbox(g, .5, .26, .36, .06, std({ color: ['#2f3f55', '#5a2f2f', '#3a3a3a', '#6a5a3a', '#2a4a3a'][(i * 2 + k) % 5], roughness: .8 }), c + (k ? .4 : -.4), 2.17, zPart - .28);
+      for (let k = 0; k < 2; k++) if ((i + k) % 3 !== 2 && !(i === myBay && !opt.guest)) rbox(g, .5, .26, .36, .06, std({ color: ['#2f3f55', '#5a2f2f', '#3a3a3a', '#6a5a3a', '#2a4a3a'][(i * 2 + k) % 5], roughness: .8 }), c + (k ? .4 : -.4), 2.17, zPart - .28);
       if (!sv) for (const [ux, on] of [[xa + .03 + bw / 2, i % 2 === 1], [xb - .03 - bw / 2, i % 3 === 1]]) if (on && i !== myBay) {
         const roll = add(g, new THREE.CylinderGeometry(.16, .16, bw * .92, 16), std({ map: T.fabric('#e9e4d6', '#5a6a8a', 'stripe').map, roughness: .95 }), ux, 1.77, -HW + .35); roll.rotation.set(0, 0, Math.PI / 2);
       }
@@ -373,6 +389,7 @@ export function buildInterior(cls, opt = {}) {
         }
       }
     }
+    { const c = api.bay.c; api.lugSpots = { aisle: { x: c, y: 0, z: .15, ry: .3, flat: false }, rack: { x: c, y: 2.035, z: zPart - .28, ry: Math.PI / 2, flat: true }, under: { x: c, y: 0, z: -.5, ry: 0, flat: true } }; }
     // corridor wall decorations: handrail + info display + titan boiler at the car end
     const corrZ = cls === 'plac' ? (zPart + HW - .54) / 2 : (zPart + HW) / 2;
     if (cls !== 'plac') {
@@ -387,7 +404,7 @@ export function buildInterior(cls, opt = {}) {
     // corridor carpet runner
     if (cls !== 'plac') { const cr = add(g, new THREE.PlaneGeometry(LEN, .62), matFrom(T.carpet('#7a1c24', '#1f5d3a'), { rough: .95 }, [LEN / 1.2, 1]), (X0 + X1) / 2, .004, (zPart + HW) / 2, { rx: -Math.PI / 2, cast: false }); cr.material.map.rotation = Math.PI / 2; }
     // curtains on my window and others
-    for (let i = 0; i < nb; i++) { const c = bx0 + B * (i + .5); if (cls !== 'plac') curtains(g, -1, c, 1.1, winY0, winY1, P.curtain); }
+    for (let i = 0; i < nb; i++) { const c = bx0 + B * (i + .5); if (cls !== 'plac' && !(i === nb - 1 && nb >= 4)) curtains(g, -1, c, 1.1, winY0, winY1, P.curtain); }
   }
 
   buildVestibule(g, X0, corridor.z, P, lamps, api);
@@ -512,17 +529,40 @@ export function endDoor(g, x, cz, P, dir = 1, bellows = false) {
   return { leaf, closed, x, z: cz, k: 0, cap };
 }
 function titan(g, x, z, P, ry = 0, sc = 1) {
-  // samovar-style boiler with a chrome tap (its tap points along local −x)
-  const grp = new THREE.Group(); grp.position.set(x, 0, z); grp.rotation.y = ry; grp.scale.set(sc, 1, 1); g.add(grp);   // sc slims it toward the wall
-  const steel = std({ color: '#c9ccd0', metalness: .95, roughness: .22 });
-  rbox(grp, .4, .55, .45, .03, std({ color: '#7a5a3a', roughness: .5 }), 0, .9, 0);
-  add(grp, new THREE.CylinderGeometry(.17, .17, .55, 24), steel, 0, 1.45, 0);
-  add(grp, new THREE.SphereGeometry(.17, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), steel, 0, 1.72, 0);
-  add(grp, new THREE.CylinderGeometry(.015, .015, .12, 8), steel, -.2, 1.3, 0, { rz: Math.PI / 2 });
-  add(grp, new THREE.BoxGeometry(.06, .05, .04), std({ color: '#111' }), -.26, 1.33, 0);
+  // A Soviet/RZD wagon "Титан" water boiler: a brushed stainless cabinet on a plinth with a flue pipe to the roof,
+  // a chrome tap with a drip tray and a rack of glass-holders in front, a water-level tube and a temperature display. Its front points along local −x.
+  const grp = new THREE.Group(); grp.position.set(x, 0, z); grp.rotation.y = ry; grp.scale.set(sc, 1, 1); g.add(grp);
+  const steel = std({ color: '#cfd2d6', metalness: .9, roughness: .3 }), dark = std({ color: '#2b2d30', roughness: .6, metalness: .4 }), chrome = std({ color: '#e8eaec', metalness: 1, roughness: .12 });
+  rbox(grp, .32, .1, .42, .01, dark, 0, .05, 0);                                    // plinth
+  rbox(grp, .3, 1.4, .38, .02, steel, 0, .8, 0);                                    // body
+  rbox(grp, .31, .04, .39, .015, std({ color: '#9ea3a8', metalness: .9, roughness: .35 }), 0, 1.52, 0);   // top plate
+  add(grp, new THREE.CylinderGeometry(.04, .04, .85, 14), std({ color: '#6b6f74', metalness: .8, roughness: .45 }), .08, 1.97, 0);   // flue pipe up to the roof
+  add(grp, new THREE.CylinderGeometry(.052, .052, .03, 14), dark, .08, 1.56, 0);
+  for (let i = 0; i < 5; i++) rbox(grp, .004, .012, .22, .002, dark, -.152, 1.42 - i * .026, 0);   // air slots
+  rbox(grp, .02, .05, .13, .008, std({ color: '#c8102e', roughness: .5 }), -.153, 1.2, 0);           // "КИПЯТОК" plate
+  // tap: horizontal arm + spout + knob
+  add(grp, new THREE.CylinderGeometry(.016, .016, .1, 10), chrome, -.2, 1.0 + .0, 0, { rz: Math.PI / 2 });
+  add(grp, new THREE.CylinderGeometry(.013, .013, .06, 10), chrome, -.245, .97, 0);
+  add(grp, new THREE.CylinderGeometry(.02, .02, .018, 10), std({ color: '#c8102e', roughness: .4 }), -.2, 1.07, 0);
+  // drip tray + glass-holder rack on the front
+  rbox(grp, .12, .02, .24, .006, dark, -.2, .78, 0);
+  for (const dz of [-.1, 0, .1]) {
+    add(grp, new THREE.CylinderGeometry(.03, .026, .085, 14), std({ color: '#d6a640', metalness: .9, roughness: .25 }), -.2, .96 - .3, dz * .0);   // (hidden below: stored holders)
+  }
+  rbox(grp, .1, .012, .3, .004, steel, -.2, .47, 0);
+  for (const dz of [-.11, 0, .11]) {
+    add(grp, new THREE.CylinderGeometry(.03, .026, .09, 14), std({ color: '#d6a640', metalness: .9, roughness: .25 }), -.2, .52, dz);                // holder
+    add(grp, new THREE.CylinderGeometry(.026, .024, .075, 14), std({ color: '#cfe3ee', transparent: true, opacity: .45, roughness: .05 }), -.2, .55, dz);   // tea glass
+  }
+  // water-level tube
+  add(grp, new THREE.CylinderGeometry(.009, .009, .34, 10), std({ color: '#dff0fa', transparent: true, opacity: .5, roughness: .05 }), -.152, 1.15, .15);
+  add(grp, new THREE.CylinderGeometry(.006, .006, .22, 10), std({ color: '#3a86c8', roughness: .3 }), -.152, 1.09, .15);
+  // temperature display
   const tempC = T.canvas(128, 64), x2 = tempC.getContext('2d'); x2.fillStyle = '#111'; x2.fillRect(0, 0, 128, 64); x2.fillStyle = '#4caf50'; x2.font = '700 40px Arial'; x2.fillText('97°', 18, 48);
   const tt = new THREE.CanvasTexture(tempC); tt.colorSpace = THREE.SRGBColorSpace;
-  add(grp, new THREE.PlaneGeometry(.1, .05), std({ map: tt, emissive: '#fff', emissiveMap: tt, emissiveIntensity: .6 }), -.172, 1.55, 0, { ry: -Math.PI / 2, cast: false });
+  add(grp, new THREE.PlaneGeometry(.11, .055), std({ map: tt, emissive: '#fff', emissiveMap: tt, emissiveIntensity: .6 }), -.1521, 1.36, -.06, { ry: -Math.PI / 2, cast: false });
+  // a rail-company sticker
+  add(grp, new THREE.PlaneGeometry(.09, .06), std({ color: '#c8102e', roughness: .5 }), -.1521, 1.28, .1, { ry: -Math.PI / 2, cast: false });
 }
 let _hr = null;
 function headrestTex() { if (_hr) return _hr; const c = T.canvas(256, 128), x = c.getContext('2d'); x.fillStyle = '#f4f4f2'; x.fillRect(0, 0, 256, 128); x.drawImage(T.rzdLogo(120, 60), 68, 34); _hr = new THREE.CanvasTexture(c); _hr.colorSpace = THREE.SRGBColorSpace; return _hr; }
@@ -585,6 +625,27 @@ function doorPanel(w, h, win, mat, glassMat, handleSide = 1) {
   box(g, w - .06, .22, .046, std({ color: '#8b9095', metalness: .7, roughness: .45 }), w / 2, .13, 0, { cast: false });
   return g;
 }
+// the last compartment of every car is the toilet + washroom: a closed door on the corridor, tiles, a toilet, a basin, a frosted window
+function toiletBay(g, P, cls, xa, xb, c, zPart, lamps) {
+  const B = xb - xa, doorW = .86, tile = std({ color: '#cfd8dc', roughness: .5 }), floor = std({ color: '#59636b', roughness: .6 }), white = std({ color: '#f1f3f4', roughness: .4 });
+  box(g, .045, 2.12, zPart + HW, P.wall, xa, 1.06, (zPart - HW) / 2);
+  // corridor wall with a closed door and a "free" plate
+  box(g, (B - doorW) / 2, 2.12, .05, P.wall, xa + (B - doorW) / 4, 1.06, zPart); box(g, (B - doorW) / 2, 2.12, .05, P.wall, xb - (B - doorW) / 4, 1.06, zPart); box(g, doorW, .14, .05, P.wall, c, 2.05, zPart);
+  rbox(g, doorW, 1.98, .04, .01, P.panel, c, .99, zPart + .02); rbox(g, .04, .3, .05, .015, P.trimMat, c + doorW / 2 - .1, 1.0, zPart + .05);
+  const pl = add(g, new THREE.PlaneGeometry(.26, .12), (signMat(128, 60, (x, w, h) => { x.fillStyle = '#1d6b3a'; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.font = 'bold 30px sans-serif'; x.textAlign = 'center'; x.fillText('WC', w / 2, 30); x.font = '14px sans-serif'; x.fillText('свободно', w / 2, 50); }, 1)), c, 1.6, zPart + .05, { cast: false });
+  // inside: tiled walls, floor, toilet, basin, mirror, frosted window on the outer wall
+  add(g, new THREE.PlaneGeometry(B, 2 * HW), floor, c, .006, 0, { rx: -Math.PI / 2, cast: false });
+  box(g, B - .06, .9, .02, tile, c, .45, -HW + .02, { cast: false }); box(g, .02, .9, HW + zPart - .1, tile, xa + .03, .45, (zPart - HW) / 2, { cast: false });
+  const wc = new THREE.Group(); wc.position.set(c + .45, 0, -.45); g.add(wc);
+  rbox(wc, .36, .4, .5, .08, white, 0, .2, 0); rbox(wc, .3, .5, .16, .05, white, 0, .6, -.28); rbox(wc, .38, .04, .46, .02, std({ color: '#e3e6e8', roughness: .5 }), 0, .43, .02);
+  rbox(g, .52, .14, .4, .04, white, c - .55, .85, -HW + .24); rbox(g, .5, .8, .36, .02, P.panel, c - .55, .4, -HW + .22);
+  box(g, .03, .15, .03, std({ color: '#cfd4d8', metalness: .8, roughness: .25 }), c - .55, .98, -HW + .1);
+  box(g, .5, .62, .015, std({ color: '#b9c9d2', metalness: .6, roughness: .12 }), c - .55, 1.55, -HW + .03, { cast: false });
+  const fr = add(g, new THREE.PlaneGeometry(.95, .62), std({ color: '#d9e6ee', emissive: '#6d8a9a', emissiveIntensity: .35, roughness: .9 }), c + .1, 1.45, -HW + .035, { cast: false });
+  const roll = add(g, new THREE.CylinderGeometry(.05, .05, .1, 12), white, c + .85 - .02, .75, -.15, { rz: Math.PI / 2, cast: false });
+  const lamp = rbox(g, .4, .04, .2, .02, std({ color: '#fff', emissive: '#d9f0ff', emissiveIntensity: 1.3 }), c, 2.31, -.3, { cast: false }); lamps.push(lamp);
+}
+
 function buildVestibule(g, X0, cz, P, lamps, api) {
   const VL = 2.4, xa = X0 - VL, xb = X0, H = 2.3;
   const paint = std({ color: '#b8b3a5', roughness: .65 }), dark = std({ color: '#2a2c2f', roughness: .6 });
@@ -630,9 +691,15 @@ function buildVestibule(g, X0, cz, P, lamps, api) {
   add(g, new THREE.PlaneGeometry(.26, .12), signMat(256, 118, (x, w, h) => { x.fillStyle = '#c81e1e'; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.font = '700 44px Arial'; x.textAlign = 'center'; x.fillText('СТОП-КРАН', w / 2, 58); x.font = '500 20px Arial'; x.fillText('только в экстренных случаях', w / 2, 96); }), xa + .036, 1.66, .95, { ry: Math.PI / 2, cast: false });
   add(g, new THREE.CylinderGeometry(.14, .12, .5, 18), std({ color: '#5a5e64', metalness: .6, roughness: .4 }), xa + .25, .25, 1.15);
   add(g, new THREE.PlaneGeometry(.3, .2), signMat(256, 170, (x, w, h) => { x.fillStyle = '#f4f1e8'; x.fillRect(0, 0, w, h); x.fillStyle = '#d71920'; x.fillRect(0, 0, w, 26); x.fillStyle = '#fff'; x.font = '700 18px Arial'; x.fillText('ПРАВИЛА ПРОЕЗДА', 10, 19); x.fillStyle = '#556'; for (let y = 40; y < 160; y += 11) x.fillRect(10, y, 120 + (y * 13 % 100), 4); }), X0 - .035, 1.5, zr + .34 < HW - .2 ? zr + .34 : zl - .34, { ry: -Math.PI / 2, cast: false });
-  // the vending machine stands in the far corner on the window side, facing the car
-  const vm = vendingMachine(); vm.group.position.set(xa + .36, 0, -HW + .46); g.add(vm.group);
-  api.vest = { gd, xa, xb, cz, DW, door: hinge, sides, light: vl, vending: vm, vmFront: new THREE.Vector3(xa + .36 + .31, 0, -HW + .46) };
+  // (the snack machine lives in the restaurant car only, so nothing stands next to the exit door)
+  // cars without a toilet compartment (seated cars) have the toilet door in the vestibule
+  if (api.wcX === undefined) {
+    const wx = xa + .6, wz = HW - .03;
+    box(g, .74, 2.0, .05, std({ color: '#c3c8cb', roughness: .5 }), wx, 1.0, wz); box(g, .04, .26, .03, std({ color: '#2a2c2f', roughness: .4 }), wx + .27, 1.0, wz - .04);
+    add(g, new THREE.PlaneGeometry(.26, .12), signMat(128, 60, (x, w, h) => { x.fillStyle = '#1d6b3a'; x.fillRect(0, 0, w, h); x.fillStyle = '#fff'; x.font = 'bold 30px sans-serif'; x.textAlign = 'center'; x.fillText('WC', w / 2, 30); x.font = '14px sans-serif'; x.fillText('свободно', w / 2, 50); }, 1), wx, 1.65, wz - .035, { ry: Math.PI, cast: false });
+    api.vestWc = { x: wx, z: wz - .5 };
+  }
+  api.vest = { gd, xa, xb, cz, DW, door: hinge, sides, light: vl };
 }
 function vendingMachine() {
   const g = new THREE.Group();
@@ -719,12 +786,13 @@ export function buildDiner() {
   const tx = []; for (let k = 0; k < 5; k++) tx.push(X0 + 1.25 + k * 1.95);
   const hallW = tx.map(x => ({ x0: x - .66, x1: x + .66, y0: .86, y1: 1.74, r: .12 }));
   const kitW = [{ x0: 4.4, x1: 5.3, y0: 1.0, y1: 1.7, r: .1 }, { x0: 6.0, x1: 6.9, y0: 1.0, y1: 1.7, r: .1 }];
-  for (const sd of [-1, 1]) { const ws = hallW.concat(kitW); sideWall(g, sd, X0, X1, H + .05, ws, P.wall); box(g, KX - X0, .62, .03, P.panel, (X0 + KX) / 2, .33, sd * (HW - .015), { cast: false }); for (const w of ws) windows.push(windowAt(g, sd, (w.x0 + w.x1) / 2, w.x1 - w.x0, w.y0, w.y1, P, { noSill: w.y0 > .9 })); for (const w of hallW) curtains(g, sd, (w.x0 + w.x1) / 2, 1.32, w.y0, w.y1, '#7a2034', .6); }
+  for (const sd of [-1, 1]) { const ws = (sd < 0 ? hallW.slice(1) : hallW).concat(kitW); sideWall(g, sd, X0, X1, H + .05, ws, P.wall); box(g, KX - X0, .62, .03, P.panel, (X0 + KX) / 2, .33, sd * (HW - .015), { cast: false }); for (const w of ws) windows.push(windowAt(g, sd, (w.x0 + w.x1) / 2, w.x1 - w.x0, w.y0, w.y1, P, { noSill: w.y0 > .9 })); for (const w of hallW) curtains(g, sd, (w.x0 + w.x1) / 2, 1.32, w.y0, w.y1, '#7a2034', .6); }
   // tables, benches facing each other across each table
   const cloth = std({ color: '#f4f1ea', roughness: .9 }), seatM = std({ color: '#7a2a30', roughness: .55 }), brass = P.trimMat;
   const shadeM = () => std({ color: '#f6e7c8', emissive: '#ffcf8a', emissiveIntensity: .75, roughness: .8, side: THREE.DoubleSide });
   api.tables = [];
   tx.forEach((x, ti) => [-1, 1].forEach(sd => {
+    if (ti === 0 && sd < 0) return;                                  // this corner holds the vending machine
     const tz = sd * (HW - .4);
     rbox(g, .74, .04, .6, .015, cloth, x, .74, tz); box(g, .76, .14, .015, cloth, x, .67, tz - sd * .3, { cast: false });
     add(g, new THREE.CylinderGeometry(.04, .05, .72, 12), std({ color: '#2a2a2a', metalness: .6, roughness: .4 }), x, .36, tz);
@@ -737,12 +805,14 @@ export function buildDiner() {
     api.tables.push({ n: api.tables.length + 1, x, z: tz, sd, busy: false });
   }));
   // diners at some tables
-  const occ = [[0, -1, -1, 'sit'], [1, 1, 1, 'sitphone'], [2, -1, 1, 'sit'], [2, -1, -1, 'sitread'], [4, 1, -1, 'sit']];
+  const occ = [[0, 1, -1, 'sit'], [1, 1, 1, 'sitphone'], [2, -1, 1, 'sit'], [2, -1, -1, 'sitread'], [4, 1, -1, 'sit']];
   for (const [ti, sd, bx, pose] of occ) {
     const T0 = api.tables.find(t => t.x === tx[ti] && t.sd === sd); T0.busy = true;
     const p = makePerson({ female: (ti + bx) % 2 === 0 }); p.pose(pose, ti * 2 + bx); p.root.position.set(T0.x + bx * .56, 0, T0.z); p.root.rotation.y = bx > 0 ? -Math.PI / 2 : Math.PI / 2; g.add(p.root); people.push(p);
     const plate = add(g, new THREE.CylinderGeometry(.11, .08, .015, 24), std({ color: '#fbfaf6', roughness: .25 }), T0.x + bx * .17, .768, T0.z); void plate;
   }
+  // the snack & drinks vending machine, against the window wall at the hall end, facing the aisle
+  { const vm = vendingMachine(); vm.group.position.set(tx[0] + .05, 0, -HW + .34); vm.group.rotation.y = -Math.PI / 2; g.add(vm.group); api.vending = vm; api.vendSpot = { x: tx[0] + .05, z: -.34 }; }
   // bar counter across the car, leaving the passage at z > .6
   const ctrW = HW + .6, ctrZ = -HW + ctrW / 2;
   rbox(g, .5, 1.02, ctrW, .03, std({ map: wood.map, color: '#8a5a3a', roughness: .45 }), KX + .25, .51, ctrZ);

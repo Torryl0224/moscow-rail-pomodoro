@@ -9,7 +9,20 @@ export const PT = {
   read: { zh: '阅读', ru: 'Чтение', ico: '📖', col: '#2f6fd0' },
   view: { zh: '看风景', ru: 'Пейзаж', ico: '🌲', col: '#23915f' },
   nap: { zh: '午睡', ru: 'Сон', ico: '😴', col: '#6c58c9' },
+  wash: { zh: '洗漱', ru: 'Умывание', ico: '🪥', col: '#1f9dbd' },
   free: { zh: '自由', ru: 'Отдых', ico: '☕', col: '#7d848c' },
+  study: { zh: '学习', ru: 'Учёба', ico: '📚', col: '#e0861e' },
+  daze: { zh: '发呆', ru: 'Задумался', ico: '😶', col: '#4f9aa6' },
+};
+export const PT_INFO = {
+  focus: '番茄钟只在这段时间里走。',
+  read: '桌上会摆一本书，安安静静看一会儿。',
+  view: '拉开窗帘，看窗外的风景。',
+  nap: '到点自动小睡，时间一到自己醒来。不想睡就点「跳过这项」。',
+  wash: '到点会提醒你。按 G（或点提示里的「去洗漱」）去洗手间洗漱；有洗漱用品效果更好，晚上夜间小推车（22:00）上可以买。',
+  free: '自由时间：喝茶、聊天、走走、吃点零食。',
+  study: '学习时间：笔记本留在桌上，安心学一会儿。',
+  daze: '发呆：拉开窗帘，合上笔记本，什么也不做，看着窗外放空。',
 };
 export const fmtHM = m => { const r = ((Math.round(m) % 1440) + 1440) % 1440; return String(r / 60 | 0).padStart(2, '0') + ':' + String(r % 60).padStart(2, '0'); };
 const dayWord = (m, dep) => { const d = Math.floor(m / 1440) - Math.floor(dep / 1440); return d === 0 ? '今天' : d === 1 ? '明天' : d === 2 ? '后天' : `第 ${d + 1} 天`; };
@@ -50,16 +63,17 @@ export function autoPlan(ctx) {
   if (b > t) free.push([t, b]);
   for (const [s, e] of free) {
     let t = snap(s), k = 0;
-    while (e - t >= 20) {
+    while (e - t >= 12) {
       const hod = ((t % 1440) + 1440) % 1440 / 60;
       let type, len, title = '';
-      if (hod >= 7 && hod < 7.5) { type = 'free'; len = Math.round((7.5 - hod) * 60); title = '洗漱 · 叠被子'; }
+      if (hod >= 7 && hod < 7.5) { type = 'wash'; len = Math.round((7.5 - hod) * 60); title = '早晨洗漱 · 叠被子'; }
       else if (hod >= 13 && hod < 14 && ctx.dur > 360) { type = 'nap'; len = 45; }
-      else if (hod >= 21) { type = 'free'; len = e - t; title = '聊天 · 听歌 · 发呆'; }
+      else if (hod >= 22.5 && hod < 23.2) { type = 'wash'; len = Math.min(25, e - t); title = '睡前洗漱 · 刷牙'; }
+      else if (hod >= 21) { type = 'free'; len = e - t; title = hod < 22 ? '整理床铺 · 等夜宵' : '聊天 · 听歌 · 发呆'; }
       else if (hod >= 19) { if (k % 2 === 0) { type = 'read'; len = 60; } else { type = 'view'; len = 25; title = '傍晚的窗外'; } }
       else if (k % 2 === 0) { type = 'view'; len = 40; title = hod < 10 ? '晨光' : '窗外风景'; }
       else { type = 'free'; len = 45; title = hod < 12 ? '喝茶 · 听歌' : '车厢里走走 · 吃点零食'; }
-      len = Math.min(len, e - t); if (len < 20) break;
+      len = Math.min(len, e - t); if (len < (type === 'wash' ? 12 : 20)) break;
       blocks.push(mk(type, t, t + len, title)); t = snap(t + len); k++;
     }
   }
@@ -97,6 +111,7 @@ const CSS = `
 .pl-b.sel{outline:2px solid #fff;outline-offset:1px}
 .pl-b .t{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.pl-b .m{color:#c3cad1;font-size:11px}
 .pl-b .h{position:absolute;left:0;right:0;bottom:0;height:8px;cursor:ns-resize}
+.pl-b.skip{opacity:.45;text-decoration:line-through}
 .pl-b.past{opacity:.55;cursor:default}.pl-b.now{box-shadow:0 0 0 2px #f2c14e,0 4px 14px #0008}
 .pl-b .ok{position:absolute;right:6px;top:4px;font-size:12px}
 .pl-draft{position:absolute;left:6px;right:8px;border-radius:9px;border:2px dashed #fff8;background:#ffffff12;pointer-events:none;font-size:11px;padding:3px 8px;color:#fff}
@@ -122,19 +137,20 @@ export class Planner {
   // o.ctx() → { key, title, dep, dur, stations:[{zh, name, t, stop, dwell, major}], now|null, focus, brk, line }
   // o.load(ctx) → blocks[] | null ; o.save(blocks) ; o.onClose()
   constructor(o) {
-    this.o = o; this.PX = 54; this.brush = 'focus'; this.sel = null;
+    this.o = o; this.PX = 54; this.types = (o.types || Object.keys(PT)).filter(k => PT[k]); this.brush = this.types[0]; this.sel = null;
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     const d = document.createElement('dialog'); d.id = 'dlgPlan';
     d.innerHTML = `<div class="box glass">
       <div class="pl-head"><div><h3 id="plT">旅途日程</h3><div class="s" id="plS"></div></div><div class="sp"></div>
-        <button id="plAuto" title="按作息自动排：上午专注、饭后午睡、晚上阅读、长时间停站下车走走">✨ 智能排程</button><button id="plClr">清空</button><button class="primary" id="plX">完成</button></div>
+        <button id="plNow" title="滚动到现在的时间">⏱ 现在</button><button id="plAuto" title="按作息自动排：上午专注、饭后午睡、晚上阅读、长时间停站下车走走">✨ 智能排程</button><button id="plClr">清空</button><button class="primary" id="plX">完成</button></div>
       <div class="pl-brush" id="plBrush"></div>
       <div class="pl-main"><div class="pl-body" id="plBody"><div class="pl-grid" id="plGrid"></div></div><div class="pl-ed" id="plEd"></div></div>
     </div>`;
     document.body.appendChild(d); this.dlg = d;
     const $ = s => d.querySelector(s); this.$ = $;
     $('#plX').onclick = () => this.close();
-    d.oncancel = e => { e.preventDefault(); this.close(); };
+    $('#plNow').onclick = () => { const m = this.ctx.now ?? this.ctx.dep; this.$('#plBody').scrollTo({ top: Math.max(0, this.y(m) - 120), behavior: 'smooth' }); };
+    d.oncancel = e => { e.preventDefault(); if (this.o.readOnly && this.sel) { this.sel = null; this.render(); return; } this.close(); };
     const ask = (t, ok) => (window.askBox ? window.askBox(t, ok) : Promise.resolve(confirm(t)));
     $('#plAuto').onclick = async () => {
       const keep = this.blocks.filter(b => this.locked(b));
@@ -144,10 +160,19 @@ export class Planner {
       this.sel = null; this.commit();
     };
     $('#plClr').onclick = async () => { if (!this.blocks.some(b => !this.locked(b)) || await ask('清空所有还没开始的安排？', '清空')) { this.blocks = this.blocks.filter(b => this.locked(b)); this.sel = null; this.commit(); } };
-    $('#plBrush').innerHTML = '新建类型：' + Object.entries(PT).map(([k, v]) => `<button data-k="${k}" style="--c:${v.col}">${v.ico} ${v.zh}</button>`).join('') + '<span style="margin-left:auto">在右侧空白处按住拖动来新建 · 拖动移动 · 拖底边改长度</span>';
+    $('#plBrush').innerHTML = '新建类型：' + this.types.map(k => [k, PT[k]]).map(([k, v]) => `<button data-k="${k}" style="--c:${v.col}">${v.ico} ${v.zh}</button>`).join('') + '<span style="margin-left:auto">在右侧空白处按住拖动来新建 · 拖动移动 · 拖底边改长度</span>';
     $('#plBrush').querySelectorAll('button').forEach(b => b.onclick = () => { this.brush = b.dataset.k; this.renderBrush(); });
     if (o.readOnly) { $('#plAuto').style.display = 'none'; $('#plClr').style.display = 'none'; $('#plBrush').style.display = 'none'; $('#plX').textContent = '关闭'; }
     else this.bindPointer();
+    if (o.readOnly) this.$('#plBody').addEventListener('click', e => { const el = e.target.closest('.pl-b'); this.sel = el ? el.dataset.id : null; this.render(); });
+  }
+  // "now: … · next: …" for the header, so you do not have to hunt through the timeline
+  nowNext() {
+    const n = this.ctx.now; if (n == null) return '';
+    const live = this.blocks.filter(b => !(this.o.skipped && this.o.skipped(b))), cur = live.find(b => n >= b.s && n < b.e), nx = live.filter(b => b.s > n).sort((a, b) => a.s - b.s)[0];
+    const f = fixedItems(n, n + 600).filter(x => x.kind === 'meal' && x.s > n).sort((a, b) => a.s - b.s)[0];
+    let t = ''; if (cur) t += ` · 现在 ${PT[cur.type].ico} ${cur.title || PT[cur.type].zh}（到 ${fmtHM(cur.e)}）`; if (nx) t += ` · 下一项 ${PT[nx.type].ico} ${fmtHM(nx.s)}`; if (f) t += ` · ${f.ico} ${f.zh} ${fmtHM(f.s)}`;
+    return t;
   }
   locked(b) { return this.ctx.now != null && b.s < this.ctx.now; }        // started or finished blocks stay as they were
   open() {
@@ -168,7 +193,7 @@ export class Planner {
     const c = this.ctx, $ = this.$, G = $('#plGrid'), H = this.y(this.t1);
     $('#plT').textContent = `${this.o.readOnly ? '旅途作息' : '旅途日程'} · ${c.title}`;
     const h = c.dur / 60;
-    $('#plS').textContent = `出发 ${dayWord(c.dep, c.dep)} ${fmtHM(c.dep)} · 到达 ${dayWord(c.dep + c.dur, c.dep)} ${fmtHM(c.dep + c.dur)} · 全程 ${h >= 1 ? Math.floor(h) + ' 小时 ' : ''}${Math.round(c.dur % 60)} 分钟` + (c.now == null ? ' · 按现在上车计算' : '');
+    $('#plS').textContent = `出发 ${dayWord(c.dep, c.dep)} ${fmtHM(c.dep)} · 到达 ${dayWord(c.dep + c.dur, c.dep)} ${fmtHM(c.dep + c.dur)} · 全程 ${h >= 1 ? Math.floor(h) + ' 小时 ' : ''}${Math.round(c.dur % 60)} 分钟` + (c.now == null ? ' · 按现在上车计算' : '') + this.nowNext();
     let html = '';
     for (let m = this.t0; m <= this.t1; m += 60) { const midnight = ((m % 1440) + 1440) % 1440 === 0; html += `<div class="pl-hr ${midnight ? 'd' : ''}" style="top:${this.y(m)}px"></div><div class="pl-tl" style="top:${this.y(m)}px">${fmtHM(m)}</div>`; if (midnight || m === this.t0) html += `<div class="pl-day" style="top:${this.y(m)}px">${dayWord(m, c.dep)}</div>`; }
     // timetable column
@@ -190,9 +215,9 @@ export class Planner {
     }
     for (const b of this.blocks) {
       const p = PT[b.type] || PT.free, past = c.now != null && b.e <= c.now, now = c.now != null && b.s <= c.now && b.e > c.now;
-      const nt = b.tasks.length, nd = b.tasks.filter(t => t.done).length;
-      html += `<div class="pl-b ${this.sel === b.id ? 'sel' : ''} ${past ? 'past' : ''} ${now ? 'now' : ''}" data-id="${b.id}" style="--c:${p.col};top:${this.y(b.s)}px;height:${Math.max(18, this.y(b.e) - this.y(b.s) - 2)}px">
-        <div class="t">${p.ico} ${b.title ? esc(b.title) : p.zh}</div><div class="m">${fmtHM(b.s)}–${fmtHM(b.e)} · ${dur(b.e - b.s)}${nt ? ` · ✓ ${nd}/${nt}` : ''}</div>
+      const nt = b.tasks.length, nd = b.tasks.filter(t => t.done).length, sk = this.o.skipped && this.o.skipped(b);
+      html += `<div class="pl-b ${this.sel === b.id ? 'sel' : ''} ${past ? 'past' : ''} ${now ? 'now' : ''} ${sk ? 'skip' : ''}" data-id="${b.id}" style="--c:${p.col};top:${this.y(b.s)}px;height:${Math.max(18, this.y(b.e) - this.y(b.s) - 2)}px">
+        <div class="t">${p.ico} ${b.title ? esc(b.title) : p.zh}${sk ? ' · 已跳过' : ''}</div><div class="m">${fmtHM(b.s)}–${fmtHM(b.e)} · ${dur(b.e - b.s)}${nt ? ` · ✓ ${nd}/${nt}` : ''}</div>
         ${b.done === true ? '<span class="ok">✅</span>' : b.done === false ? '<span class="ok">⏸</span>' : ''}${past ? '' : '<div class="h"></div>'}</div>`;
     }
     html += `</div>`;
@@ -202,34 +227,46 @@ export class Planner {
   }
   renderEditor() {
     const E = this.$('#plEd'), b = this.blocks.find(x => x.id === this.sel);
+    if (b && this.o.readOnly) {
+      const p = PT[b.type], n = this.ctx.now, sk = this.o.skipped && this.o.skipped(b), live = n != null && b.s <= n && b.e > n, past = n != null && b.e <= n;
+      const when = past ? '已经过去了' : live ? `正在进行，还剩 ${dur(b.e - n)}` : n != null ? `${dur(b.s - n)}后开始` : '';
+      E.innerHTML = `<h4>${p.ico} ${esc(b.title || p.zh)}</h4>
+        <div class="stat"><span>时间</span><b>${fmtHM(b.s)}–${fmtHM(b.e)}</b><span>时长</span><b>${dur(b.e - b.s)}</b>${when ? `<span>状态</span><b>${when}</b>` : ''}</div>
+        <div class="tip">${PT_INFO[b.type] || ''}</div>
+        ${!past && this.o.toggleSkip ? `<button class="del" id="plSkip" style="${sk ? 'background:#2a6' : ''}">${sk ? '恢复这一项' : '跳过这一项（不提醒、不自动执行）'}</button>` : ''}
+        <button id="plBack" style="margin-top:8px;width:100%">返回全部作息</button>`;
+      const sb = E.querySelector('#plSkip'); if (sb) sb.onclick = () => { this.o.toggleSkip(b); this.render(); };
+      E.querySelector('#plBack').onclick = () => { this.sel = null; this.render(); };
+      return;
+    }
     if (!b && this.o.readOnly) {
       const sum = {}; for (const x of this.blocks) sum[x.type] = (sum[x.type] || 0) + (x.e - x.s);
       E.innerHTML = `<h4>今天车上的作息</h4>
         <div class="stat">${Object.entries(PT).filter(([k]) => k !== 'focus').map(([k, v]) => `<span>${v.ico} ${v.zh}</span><b>${dur(sum[k] || 0)}</b>`).join('')}</div>
-        <div class="tip">• 作息按这趟车的时刻自动排好，不用自己规划。<br>• 左边是列车时刻：几点到哪一站、停多久。<br>• 金色是乘务员送餐的时间，蓝色是 23:00–07:00 熄灯。<br>• 「看风景」会自动拉起窗帘，「午睡」会自动躺下、按时叫醒，「阅读」时桌上会摊开一本书。<br>• 停站时间长的车站会排上「站台散步」：按 E 去车门下车，站台上还能按 X 抽根烟。<br>• 积分按坐过的里程给，坐到终点还有到站奖励。按 <b>F</b> 可以让时间快进 10× / 60×，快到站会自动恢复 1×。</div>`;
+        <div class="tip">• 作息按这趟车的时刻自动排好，不用自己规划。<br>• 左边是列车时刻：几点到哪一站、停多久。<br>• 金色是乘务员送餐的时间，蓝色是 23:00–07:00 熄灯。<br>• 「看风景」会自动拉起窗帘，「午睡」会自动躺下、按时叫醒，「阅读」时桌上会摊开一本书。<br>• 停站时间长的车站会排上「站台散步」：按 E 去车门下车，站台上还能按 X 抽根烟。<br>• 收入按坐过的里程给，坐到终点还有到站奖金。按 <b>F</b> 可以让时间快进 10× / 60×，快到站会自动恢复 1×。</div>`;
       return;
     }
     if (!b) {
       const sum = {}; for (const x of this.blocks) sum[x.type] = (sum[x.type] || 0) + (x.e - x.s);
       const focus = sum.focus || 0, poms = Math.floor(focus / (this.ctx.focus + this.ctx.brk));
       E.innerHTML = `<h4>这段旅途的安排</h4>
-        <div class="stat">${Object.entries(PT).map(([k, v]) => `<span>${v.ico} ${v.zh}</span><b>${dur(sum[k] || 0)}</b>`).join('')}<span>预计番茄</span><b>${poms} 个</b></div>
-        <div class="tip">• 左边是列车时刻：几点到哪一站、停多久。<br>• 金色是乘务员送餐的时间，蓝色是 23:00–07:00 熄灯。<br>• 有日程时，<b>番茄钟只在「专注」时间里走</b>；看风景会自动拉起窗帘，午睡会自动躺下并按时叫醒你，阅读时笔记本会合上。<br>• 每段结束时会问你完成了没有，到站时给你一份当天回顾。<br>• 按 <b>P</b> 随时打开这里。</div>`;
+        <div class="stat">${this.types.map(k => [k, PT[k]]).map(([k, v]) => `<span>${v.ico} ${v.zh}</span><b>${dur(sum[k] || 0)}</b>`).join('')}${this.types.includes('focus') ? `<span>预计番茄</span><b>${poms} 个</b>` : ''}</div>
+        <div class="tip">• 左边是列车时刻：几点到哪一站、停多久。<br>• 金色是乘务员送餐的时间，蓝色是 23:00–07:00 熄灯。<br>• 点一个时间块，可以改它做什么（学习 · 发呆 · 阅读 · 看风景 · 午睡 · 洗漱 · 自由）、改标题和起止时间；在空白处按住拖动可以新建，拖动可移动，拖底边可改长度。<br>• 看风景和发呆会拉起窗帘，阅读和发呆时笔记本会合上，学习时笔记本留在桌上，午睡会自动躺下并按时叫醒你。<br>• 已经开始的时间块只能改内容和结束时间。<br>• ✨ 智能排程可以按这趟车重新排一遍。按 <b>P</b> 随时打开这里。</div>`;
       return;
     }
-    const p = PT[b.type], lock = this.locked(b);
-    E.innerHTML = `<h4>${p.ico} ${lock ? '已开始的安排' : '编辑时间块'}</h4>
-      <div class="types">${Object.entries(PT).map(([k, v]) => `<button data-k="${k}" style="--c:${v.col}" class="${k === b.type ? 'on' : ''}" ${lock ? 'disabled' : ''}>${v.ico} ${v.zh}</button>`).join('')}</div>
-      <label>标题</label><input id="plTitle" placeholder="${p.zh}：比如「写周报」「读《日瓦戈医生》」" value="${esc(b.title)}" ${lock ? 'disabled' : ''}>
+    const p = PT[b.type], lock = this.locked(b), pastB = this.ctx.now != null && b.e <= this.ctx.now;
+    E.innerHTML = `<h4>${p.ico} ${pastB ? '已经过去的安排' : lock ? '正在进行的安排' : '编辑时间块'}</h4>
+      <div class="types">${[...new Set([...this.types, b.type])].map(k => [k, PT[k]]).map(([k, v]) => `<button data-k="${k}" style="--c:${v.col}" class="${k === b.type ? 'on' : ''}" ${pastB ? 'disabled' : ''}>${v.ico} ${v.zh}</button>`).join('')}</div>
+      <label>标题</label><input id="plTitle" placeholder="${p.zh}：比如「写周报」「读《日瓦戈医生》」" value="${esc(b.title)}" ${pastB ? 'disabled' : ''}>
       <div class="tm"><span>开始</span><button data-a="s-" ${lock ? 'disabled' : ''}>−</button><b>${fmtHM(b.s)}</b><button data-a="s+" ${lock ? 'disabled' : ''}>＋</button></div>
       <div class="tm"><span>结束</span><button data-a="e-">−</button><b>${fmtHM(b.e)}</b><button data-a="e+">＋</button><span style="color:#8b949d">${dur(b.e - b.s)}</span></div>
       <label>要做的事</label><div id="plTasks">${b.tasks.map((t, i) => `<div class="task ${t.done ? 'done' : ''}"><input type="checkbox" data-i="${i}" ${t.done ? 'checked' : ''}><span>${esc(t.t)}</span><button data-x="${i}">✕</button></div>`).join('')}</div>
       <input id="plNew" placeholder="添加一件事，回车确认" style="margin-top:6px">
       ${b.done != null ? `<div style="margin-top:12px">结果：${b.done ? '✅ 完成了' : '⏸ 没完成'}</div>` : ''}
-      ${lock ? '' : '<button class="del" id="plDel">删除这个时间块</button>'}`;
+      ${pastB ? '' : '<button class="del" id="plDel">删除这个时间块</button>'}`;
     const $ = s => E.querySelector(s);
-    E.querySelectorAll('.types button').forEach(x => x.onclick = () => { b.type = x.dataset.k; this.commit(); });
-    const ti = $('#plTitle'); if (ti) ti.oninput = () => { b.title = ti.value.slice(0, 40); this.o.save(this.blocks); const el = this.$(`.pl-b[data-id="${b.id}"] .t`); if (el) el.textContent = `${PT[b.type].ico} ${b.title || PT[b.type].zh}`; };
+    E.querySelectorAll('.types button').forEach(x => x.onclick = () => { b.type = x.dataset.k; if (!b.custom) b.title = ''; this.commit(); });
+    const ti = $('#plTitle'); if (ti) ti.oninput = () => { b.title = ti.value.slice(0, 40); b.custom = true; this.o.save(this.blocks); const el = this.$(`.pl-b[data-id="${b.id}"] .t`); if (el) el.textContent = `${PT[b.type].ico} ${b.title || PT[b.type].zh}`; };
     E.querySelectorAll('.tm button').forEach(x => x.onclick = () => {
       const a = x.dataset.a, d = a[1] === '+' ? 5 : -5;
       if (a[0] === 's') b.s = Math.min(b.e - 15, Math.max(this.ctx.dep, b.s + d)); else b.e = Math.max(b.s + 15, Math.min(this.ctx.dep + this.ctx.dur, b.e + d));

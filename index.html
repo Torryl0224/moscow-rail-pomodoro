@@ -155,6 +155,8 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
 #lockHint.on{opacity:1}
 #planToast{position:fixed;right:18px;top:76px;width:330px;padding:14px 16px;z-index:7;transform:translateX(120%);transition:transform .45s cubic-bezier(.2,.8,.2,1);font-size:13px;line-height:1.5}
 #planToast.on{transform:none}
+#gaugeHud{position:fixed;left:50%;top:64px;transform:translateX(-50%);padding:9px 18px;font-size:14px;z-index:7;opacity:0;transition:opacity .4s;pointer-events:none;white-space:nowrap}
+#gaugeHud.on{opacity:1}
 #planToast .tk{margin:8px 0 2px;display:flex;flex-direction:column;gap:4px}#planToast .tk label{display:flex;gap:8px;align-items:center;margin:0;color:#dfe4e9;font-size:12.5px}#planToast .tk input{width:auto}
 #planToast .btns{display:flex;gap:8px;margin-top:10px;justify-content:flex-end}
 .rev{margin-top:14px;padding-top:12px;border-top:1px solid #ffffff18;font-size:13px}.rev h4{margin:0 0 8px;color:var(--gold)}
@@ -173,8 +175,10 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
   <div class="row"><span>下一站</span><b id="hNext">—</b></div>
   <div class="row"><span>速度</span><b id="hSpd">0 км/ч</b></div>
   <div class="row"><span>里程</span><b id="hKm">0 / 0 км</b></div>
-  <div class="row"><span>莫斯科时间 · 当地</span><b id="hClk">--:--</b></div>
-  <div class="row"><span>积分</span><b id="hPts">★ 0</b></div>
+  <div class="row"><span id="hClkL">莫斯科时间 · 当地</span><b id="hClk">--:--</b></div>
+  <div class="row"><span>现金</span><b id="hPts">0 ₽</b></div>
+  <div class="row" id="hPhoneRow"><span>手机</span><b id="hPhone">—</b></div>
+  <div class="row" id="hNeedRow" style="display:none"><span>旅途状态</span><b id="hNeeds"></b></div>
   <div class="row" id="hPlanRow" style="display:none"><span>作息</span><b id="hPlan">—</b></div>
 </div>
 <div id="platUI" class="glass"><span class="l">🚉 站台 · <b id="platN"></b> · <span id="platT"></span></span><button id="platBoard">回到车上</button><button id="platStay">就在这站下车</button></div>
@@ -187,13 +191,13 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
 <div id="planToast" class="glass"><div id="ptT"></div><div class="btns"><button id="ptN">没完成</button><button class="primary" id="ptY">完成了 ✅</button></div></div>
 
 <div id="views" class="glass">
-  <button data-v="cabin" class="on">车厢</button><button data-v="outside">车外</button><button id="watchBtn" style="display:none" title="从铁路外面看自己的列车驶过，然后回到车厢">看列车经过</button><button data-v="map">线路图</button><button id="planV" title="旅途作息（P）">作息</button><button id="tsBtn" title="时间快进 1× / 10× / 60×（F），快到站自动恢复 1×">⏩ 1×</button><button id="fs" title="全屏">⤢</button>
+  <button data-v="cabin" class="on">车厢</button><button data-v="outside">车外</button><button id="watchBtn" style="display:none" title="从铁路外面看自己的列车驶过，然后回到车厢">看列车经过</button><button data-v="map">线路图</button><button id="planV" title="旅途作息（P）">作息</button><button id="bagBtn" title="行李箱 / 行李包（B / Tab）· 放行李（L）">🧳 行李</button><button id="tsBtn" title="时间快进 1× / 10× / 60×（F），快到站自动恢复 1×">⏩ 1×</button><button id="fs" title="全屏">⤢</button>
 </div>
 
 <aside id="plan" class="glass">
   <h1><span class="logo">РЖД</span> 3D · 俄铁</h1>
   <div class="sub">俄罗斯主干线 · 3D 火车 · 坐一公里算一公里</div>
-  <div class="pts"><span>我的积分</span><span id="pPts">★ 0</span></div>
+  <div class="pts"><span>我的钱包</span><span id="pPts">0 ₽</span></div>
   <h2>行程</h2>
   <label>线路</label><select id="selLine"></select>
   <div class="grid2"><div><label>出发站</label><select id="selFrom"></select></div><div><label>到达站</label><select id="selTo"></select></div></div>
@@ -215,11 +219,13 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
   <div style="display:flex;gap:8px;margin:10px 0 4px"><button id="sExp" style="flex:1">复制存档码</button><button id="sImp" style="flex:1">粘贴存档码</button></div>
   <div style="color:var(--mute);font-size:12px;margin-bottom:6px">把进度搬到另一台设备或另一个版本：这边复制，那边粘贴。</div>
   <label style="display:flex;align-items:center;gap:8px;color:#cfd6dd"><input id="sTts" type="checkbox" style="width:auto"> 俄语广播（语音）</label>
+  <label style="display:flex;align-items:center;gap:8px;color:#cfd6dd;margin-top:6px"><input id="sNeeds" type="checkbox" style="width:auto"> 旅途状态（清洁/饮食）</label>
+  <label style="display:flex;align-items:center;gap:8px;color:#cfd6dd;margin-top:6px"><input id="sPhone" type="checkbox" style="width:auto"> 手机与通信（电量 / SIM 卡）</label>
   <h2>乘务员时刻表（按车上的时间）</h2>
   <div class="staff" id="staffList"></div>
   <h2>乘车记录</h2>
   <div class="hist" id="hist"></div>
-  <div class="kbd">拖动画面转头看 · 滚轮缩放 · <b>1</b><b>2</b><b>3</b> 切换视角 · <b>K</b> 窗帘 · <b>T</b> 喝茶 · <b>E</b> 吃饭/使用 · <b>M</b> 点餐 · <b>C</b> 收餐 · <b>Z</b> 睡觉/起床 · <b>Shift</b> 起身走动（WASD） · <b>P</b> 旅途作息 · <b>F</b> 时间快进 · <b>X</b> 站台上抽烟<br>触屏：拖动画面转头 · 两指缩放 · 右侧按钮吃喝/起身 · 左下摇杆走路</div>
+  <div class="kbd">拖动画面转头看 · 滚轮缩放 · <b>1</b><b>2</b><b>3</b> 切换视角 · <b>K</b> 窗帘 · <b>T</b> 喝茶 · <b>E</b> 吃饭/使用 · <b>M</b> 点餐 · <b>C</b> 收餐 · <b>B</b>/<b>Tab</b> 行李包 · <b>L</b> 行李箱（打开/放好，也可以直接点它）· <b>H</b> 手机状态 · <b>Z</b> 睡觉/起床 · <b>Shift</b> 起身走动（WASD） · <b>P</b> 旅途作息 · <b>F</b> 时间快进 · <b>X</b> 站台上抽烟<br>触屏：拖动画面转头 · 两指缩放 · 右侧按钮吃喝/起身 · 左下摇杆走路</div>
 </aside>
 <button id="toggle" class="glass">☰ 行程</button>
 
@@ -230,12 +236,13 @@ canvas{touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;use
 </div>
 
 <div id="sleep"><div class="card"><div class="moon">🌙</div><div class="t">睡觉中 · Спокойной ночи</div><div class="w">07:00 起床 · 还有 <b id="slLeft">—</b></div><div class="n" id="slNext"></div><div class="h">按 Z 醒来 · 按 F 快进这一夜</div></div></div>
+<div id="gaugeHud" class="glass"></div>
 <div id="sub" class="glass"><div class="ru" id="subRu"></div><div class="zh" id="subZh"></div></div>
 <div id="bubble"></div>
 <div id="map"><svg id="mapSvg"></svg><div id="mapCtl" class="glass"><button id="mapIn" title="放大">＋</button><span id="mapZ">1×</span><button id="mapOut" title="缩小">－</button><button id="mapFollow" title="跟随列车">◎</button><button id="mapAll" title="全图">⤢</button></div></div>
 
 <dialog id="dlgMenu"><div class="box glass">
-  <div class="mh"><div><h3 id="mT" style="display:inline">菜单</h3><span class="ru" id="mRu">Меню</span></div><div class="pts" id="mPts">★ 0</div></div>
+  <div class="mh"><div><h3 id="mT" style="display:inline">菜单</h3><span class="ru" id="mRu">Меню</span></div><div class="pts" id="mPts">0 ₽</div></div>
   <div class="note" id="mNote"></div>
   <div id="mGrid"></div>
   <div class="foot"><span>Вагон-ресторан · 餐车</span><button id="mNo">不用了，谢谢</button></div>

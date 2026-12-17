@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { bendPatch } from './bend.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as T from './tex.js';
-import { REGIONS } from './data.js';
+import { REGIONS, isSingle } from './data.js';
 import { makePerson } from './people.js';
 
 const std = o => new THREE.MeshStandardMaterial(o);
@@ -28,7 +28,7 @@ function jitter(geo, amt, seed = 1) { const p = geo.attributes.position, r = T.r
 function prep(geo) { geo.deleteAttribute('uv'); return geo; }
 const merge = (list) => mergeGeometries(list.map(g => g.index ? g.toNonIndexed() : g), false);
 
-const BIG = /Москва|Петербург|Тверь|Новгород|Екатеринбург|Новосибирск|Омск|Красноярск|Иркутск|Хабаровск|Владивосток|Пермь|Ярославль|Вологда|Архангельск|Мурманск|Петрозаводск|Воронеж|Ростов|Краснодар|Сочи|Смоленск|Тюмень|Чита|Улан-Удэ|Владимир|Киров|Тула|Орёл|Курск|Белгород|Липецк|Рязань|Самара|Казань/;
+const BIG = /Москва|Петербург|Тверь|Новгород|Екатеринбург|Новосибирск|Омск|Красноярск|Иркутск|Хабаровск|Владивосток|Пермь|Ярославль|Вологда|Архангельск|Мурманск|Петрозаводск|Воронеж|Ростов|Краснодар|Сочи|Смоленск|Тюмень|Чита|Улан-Удэ|Владимир|Киров|Тула|Орёл|Курск|Белгород|Липецк|Рязань|Самара|Казань|Харбин|Муданьцзян/;
 
 // ---------------- templates (unit height ~1) ----------------
 function treeTemplates(season) {
@@ -172,7 +172,7 @@ export class World {
     this.scene = scene; this.renderer = renderer;
     this.movers = new THREE.Group(); scene.add(this.movers);
     this.origin = 0; this.dist = 0; this.chunks = new Map(); this.far = new Map();
-    this.season = 'summer'; this.route = null; this.events = []; this.seed = 1;
+    this.season = 'summer'; this.single = false; this.route = null; this.events = []; this.seed = 1;
     this.mats = {}; this.inst = {}; this.time = 0;
     this.buildStatic();
   }
@@ -205,14 +205,16 @@ export class World {
     this.railMat = std({ color: '#6b6058', metalness: .7, roughness: .45 });
     this.railHead = std({ color: '#d8d8d8', metalness: 1, roughness: .18 });
     this.rails = new THREE.Group(); this.scene.add(this.rails);
-    for (const z of [-.76, .76, NEIGH - .76, NEIGH + .76]) { const m = new THREE.Mesh(rg, this.railMat); m.position.z = z; m.receiveShadow = true; this.rails.add(m); const h = new THREE.Mesh(new THREE.BoxGeometry(2400, .004, .07), this.railHead); h.position.set(0, .001, z); this.rails.add(h); }
+    this.railNeigh = [];
+    for (const z of [-.76, .76, NEIGH - .76, NEIGH + .76]) { const m = new THREE.Mesh(rg, this.railMat); m.position.z = z; m.receiveShadow = true; this.rails.add(m); const h = new THREE.Mesh(new THREE.BoxGeometry(2400, .004, .07), this.railHead); h.position.set(0, .001, z); this.rails.add(h); if (z < -2) this.railNeigh.push(m, h); }
 
     // contact wires (continuous)
     const wireMat = new THREE.LineBasicMaterial({ color: '#2a2a2a', transparent: true, opacity: .85 });
     this.wireMat = wireMat;
     const wg = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-1200, 0, 0), new THREE.Vector3(1200, 0, 0)]);
     this.contact = new THREE.Group(); this.scene.add(this.contact);
-    for (const [z, y] of [[0, 5.75], [NEIGH, 5.75]]) { const l = new THREE.Line(wg, wireMat); l.position.set(0, y, z); this.contact.add(l); }
+    this.wireNeigh = [];
+    for (const [z, y] of [[0, 5.75], [NEIGH, 5.75]]) { const l = new THREE.Line(wg, wireMat); l.position.set(0, y, z); this.contact.add(l); if (z) this.wireNeigh.push(l); }
 
     // materials for chunks
     const bed = T.trackBed(), grav = T.gravel();
@@ -273,7 +275,7 @@ export class World {
     this.rebuildInstances();
   }
 
-  setRoute(route, seed) { this.route = route; this.seed = seed; for (const k of [...this.chunks.keys()]) this.dropChunk(k); for (const k of [...this.far.keys()]) { this.movers.remove(this.far.get(k)); this.far.delete(k); } this.events = this.planEvents(route); this.rebuildInstances(); }
+  setRoute(route, seed) { this.route = route; this.seed = seed; this.single = !!(route && route.line && isSingle(route.line.id)); for (const m of [...this.railNeigh, ...this.wireNeigh]) m.visible = !this.single; for (const k of [...this.chunks.keys()]) this.dropChunk(k); for (const k of [...this.far.keys()]) { this.movers.remove(this.far.get(k)); this.far.delete(k); } this.events = this.planEvents(route); this.rebuildInstances(); }
 
   // ---------- events along the route (km based, relative to departure in metres) ----------
   planEvents(r) {
@@ -281,7 +283,7 @@ export class World {
     const rnd = T.rng((this.seed * 7919) >>> 0), Lm = r.km * 1000;
     const busy = (x, w) => ev.some(e => x + w > e.x0 - 150 && x - w < e.x1 + 150);
     // stations
-    r.pts.forEach((p, i) => { const x = p.km * 1000; const big = BIG.test(p.st.name); let hh = 7; for (const ch of p.st.name) hh = (hh * 31 + ch.charCodeAt(0)) >>> 0; ev.push({ type: 'station', x0: x - 160, x1: x + 160, x, st: p.st, big, np: big ? 2 : (hh % 100 < 50 ? 1 : 0), stop: i === 0 || i === r.pts.length - 1 || p.stop, end: i === 0 ? 'start' : i === r.pts.length - 1 ? 'end' : '' }); });
+    r.pts.forEach((p, i) => { const x = p.km * 1000; const big = BIG.test(p.st.name); let hh = 7; for (const ch of p.st.name) hh = (hh * 31 + ch.charCodeAt(0)) >>> 0; ev.push({ type: 'station', x0: x - 160, x1: x + 160, x, st: p.st, big, np: p.st.loop ? 0 : big ? 2 : (hh % 100 < 50 ? 1 : 0), stop: i === 0 || i === r.pts.length - 1 || p.stop, end: i === 0 ? 'start' : i === r.pts.length - 1 ? 'end' : '' }); });
     // big river bridges (real ones near these stations) + random rivers
     const bigRivers = { 'Тверь': 'Волга', 'Ярославль': 'Волга', 'Пермь II': 'Кама', 'Новосибирск': 'Обь', 'Красноярск': 'Енисей', 'Хабаровск': 'Амур', 'Ростов-Главный': 'Дон', 'Нижний Новгород': 'Ока', 'Омск': 'Иртыш', 'Тюмень': 'Тура', 'Смоленск': 'Днепр', 'Рязань-1': 'Ока', 'Вологда': 'Вологда', 'Архангельск': 'Северная Двина', 'Уссурийск': 'Раздольная' };
     r.pts.forEach(p => { const rv = bigRivers[p.st.name]; if (rv) { let x = p.km * 1000 + (p.km * 1000 > 3000 ? -2600 : 2600); if (x > 400 && x < Lm - 400 && !busy(x, 400)) ev.push({ type: 'bridge', x0: x - 400, x1: x + 400, x, river: rv, big: true }); } });
@@ -352,10 +354,15 @@ export class World {
       const xs = x0 + s, e = profAt(xs + SUB / 2);
       if (e && e.type === 'bridge') continue;
       if (e && e.type === 'tunnel') continue;
-      const isSt = e && e.type === 'station';
+      const isLoop = !!(e && e.type === 'station' && e.st.loop), isSt = !!(e && e.type === 'station') && !isLoop, one = this.single && !isSt && !isLoop;     // one = open single-track line
       // ballast tops (sleepers) for both tracks; uv along x in metres (tile 4.4 m)
-      for (const zc of [0, isSt ? -9.4 : NEIGH]) bedGeos.push(strip(s, s + SUB, [[zc - 1.45, -.2], [zc + 1.45, -.2]], xs, 4.4, true));
-      if (!isSt) {
+      for (const zc of (one ? [0] : [0, isSt ? -9.4 : NEIGH])) bedGeos.push(strip(s, s + SUB, [[zc - 1.45, -.2], [zc + 1.45, -.2]], xs, 4.4, true));
+      if (one) {
+        gravGeos.push(strip(s, s + SUB, [[-2.4, -.55], [-1.45, -.2]], xs, 3));
+        gravGeos.push(strip(s, s + SUB, [[1.45, -.2], [2.4, -.55]], xs, 3));
+        slopeGeos.push(strip(s, s + SUB, [[-5.8, GROUND_Y], [-2.4, -.55]], xs, 6));
+        slopeGeos.push(strip(s, s + SUB, [[2.4, -.55], [5.8, GROUND_Y]], xs, 6));
+      } else if (!isSt) {
         gravGeos.push(strip(s, s + SUB, [[NEIGH - 2.4, -.55], [NEIGH - 1.45, -.2]], xs, 3));
         gravGeos.push(strip(s, s + SUB, [[NEIGH + 1.45, -.2], [-1.45, -.2]], xs, 3));
         gravGeos.push(strip(s, s + SUB, [[1.45, -.2], [2.4, -.55]], xs, 3));
@@ -375,14 +382,16 @@ export class World {
     const mastStep = 65;
     for (let x = Math.ceil(x0 / mastStep) * mastStep; x < x0 + C; x += mastStep) {
       const e = this.eventAt(x); if (e && (e.type === 'tunnel' || e.type === 'bridge')) continue;
-      ch.masts.push([x - x0, 3.35, 0]); ch.masts.push([x - x0, (e && e.type === 'station') ? -13.2 : -7.4, Math.PI]);
+      ch.masts.push([x - x0, 3.35, 0]);
+      const stn = e && e.type === 'station' && !e.st.loop;
+      if (!this.single || stn || (e && e.type === 'station')) ch.masts.push([x - x0, stn ? -13.2 : -7.4, Math.PI]);
     }
     const tel = reg.forest < .9 && !reg.sea;
     if (tel) for (let x = Math.ceil(x0 / 50) * 50; x < x0 + C; x += 50) { const e = this.eventAt(x); if (e && e.type !== 'crossing') continue; ch.tel.push([x - x0, -16.5 + Math.sin(x * .001) * .4]); }
     // telegraph wires (sagging) + messenger wires per chunk
     const lines = [];
     if (tel && ch.tel.length > 1) for (let i = 0; i < ch.tel.length - 1; i++) { const a = ch.tel[i], b = ch.tel[i + 1]; for (const [dz, y] of [[-.7, 5.95], [-.25, 5.95], [.25, 5.95], [.7, 5.95], [-.5, 5.45], [.5, 5.45]]) sag(lines, a[0], b[0], a[1] + dz, y - 1.25 + .05, .35); }
-    for (let x = Math.ceil(x0 / mastStep) * mastStep - mastStep; x < x0 + C; x += mastStep) { const e = this.eventAt(x); if (e && e.type === 'tunnel') continue; for (const z of [0, NEIGH]) sag(lines, x - x0, x - x0 + mastStep, z, 7.05, .55); }
+    for (let x = Math.ceil(x0 / mastStep) * mastStep - mastStep; x < x0 + C; x += mastStep) { const e = this.eventAt(x); if (e && e.type === 'tunnel') continue; for (const z of (this.single && !(e && e.type === 'station') ? [0] : [0, NEIGH])) sag(lines, x - x0, x - x0 + mastStep, z, 7.05, .55); }
     if (lines.length) { const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3)); const ls = new THREE.LineSegments(lg, this.wireMat); ls.userData.own = true; group.add(ls); }
 
     // ---- kilometre posts ----
@@ -460,7 +469,7 @@ export class World {
         for (let i = 0; i < n; i++) { const zz = zIn + Math.pow(R(), 1.4) * 330 + (i < 6 ? 0 : 6); const h = (12 + R() * 12) * (S === 'winter' ? 1 : 1); ch.trees.push([pick(), px + R() * 100, side * zz, h, R() * 6.28, R()]); }
         if (R() < .7) for (let i = 0; i < 6; i++) ch.trees.push(['bush', px + R() * 100, side * (zIn - 2 + R() * 8), 1.2 + R() * 1.5, R() * 6, R()]);
       } else if (use === 'field' || use === 'meadow') {
-        if (use === 'field' && S !== 'winter') { const tex = reg.sunflower && S === 'summer' && hash(ax, 4) < .5 ? T.sunflowers() : T.wheatField(S); this.fieldPatch(ch.group, px, side, zIn + 6, 260 + R() * 300, tex); }
+        if (use === 'field' && S !== 'winter') { const tex = reg.corn ? T.cornField(S) : reg.sunflower && S === 'summer' && hash(ax, 4) < .5 ? T.sunflowers() : T.wheatField(S); this.fieldPatch(ch.group, px, side, zIn + 6, 260 + R() * 300, tex); }
         for (let i = 0; i < 5; i++) ch.trees.push([R() < .5 ? 'bush' : pick(), px + R() * 100, side * (zIn + R() * 40), (R() < .5 ? 1.5 : 10) + R() * 4, R() * 6, R()]);
         // tree line at the end of the field
         for (let i = 0; i < 18; i++) ch.trees.push([pick(), px + R() * 100, side * (300 + R() * 60), 12 + R() * 10, R() * 6, R()]);
@@ -550,6 +559,27 @@ export class World {
   // ---------- stations ----------
   station(e, lx, R) {
     const grp = new THREE.Group(); grp.position.x = lx; const st = e.st;
+    if (st.loop) {        // a passing loop: no platform, just a signal, a hut and a sign
+      const hut = new THREE.Mesh(new THREE.BoxGeometry(5, 3, 3.4), std({ color: '#b9a98a', roughness: .9 })); hut.position.set(18, 1.4, -15); hut.castShadow = true; grp.add(hut);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(5.6, .3, 4), std({ color: '#5a3b2a', roughness: .8 })); roof.position.set(18, 3.05, -15); grp.add(roof);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(.08, .1, 5.5, 8), std({ color: '#3a3a3a', roughness: .6 })); pole.position.set(-14, 2.6, -6.2); pole.castShadow = true; grp.add(pole);
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(.22, 12, 8), std({ color: '#ff3b2e', emissive: '#ff2a1a', emissiveIntensity: 2.2 })); lamp.position.set(-14, 5.2, -6.0); grp.add(lamp);
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(2.6, .8, .08), std({ color: '#f2f2ee', roughness: .6 })); sign.position.set(18, 4.1, -13.2); grp.add(sign);
+      // the loop track beside the main line: it leaves the through line in a turnout at each end
+      {
+        const hx = e.x1 - e.x, RL = 110, ang = Math.atan2(4.1, RL), len = Math.hypot(RL, 4.1);
+        const rail = (L, x, z, ry) => { const r = new THREE.Mesh(new THREE.BoxGeometry(L, .15, .07), this.railMat); r.position.set(x, -.11, z); r.rotation.y = ry; r.receiveShadow = true; grp.add(r); const h = new THREE.Mesh(new THREE.BoxGeometry(L, .006, .075), this.railHead); h.position.set(x, -.03, z); h.rotation.y = ry; grp.add(h); };
+        for (const dz of [-.76, .76]) rail(hx * 2, 0, NEIGH + dz, 0);
+        for (const sx of [-1, 1]) {
+          const cx = sx * (hx + RL / 2), cz = NEIGH / 2, ry = -sx * ang;
+          for (const dz of [-.76, .76]) rail(len, cx, cz + dz / Math.cos(ang), ry);
+          const bd = new THREE.Mesh(new THREE.BoxGeometry(len, .03, 2.9), this.mats.bed); bd.position.set(cx, -.2, cz); bd.rotation.y = ry; bd.receiveShadow = true; grp.add(bd);
+          const w = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(sx * hx, 5.75, NEIGH), new THREE.Vector3(sx * (hx + RL), 5.75, 0)]), this.wireMat); grp.add(w);
+        }
+        const w2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-hx, 5.75, NEIGH), new THREE.Vector3(hx, 5.75, NEIGH)]), this.wireMat); grp.add(w2);
+      }
+      grp.userData.isStation = true; grp.userData.e = e; return grp;
+    }
     const big = /Москва|Санкт|Екатерин|Новосиб|Красноярск|Иркутск|Владивосток|Хабаровск|Ростов|Казан|Нижний|Тверь|Ярославль|Пермь|Омск|Сочи/.test(st.name);
     const Lp = big ? 300 : 180;
     // island platform between our track and the shifted neighbour track
@@ -557,11 +587,11 @@ export class World {
     for (const z of [-1.8, -7.6]) { const edge = new THREE.Mesh(new THREE.BoxGeometry(Lp, .02, .25), this.mats.yellow); edge.position.set(0, .91, z + (z > -4 ? -.1 : .1)); grp.add(edge); }
     // the far track behind the island platform: its rails, and the turnouts where it swings out from the through line (trains on it follow farZ in main.js)
     {
-      const hx = e.x1 - e.x, RL = 110, ang = Math.atan2(5.3, RL), len = Math.hypot(RL, 5.3);
+      const hx = e.x1 - e.x, RL = 110, zs = this.single ? 0 : -4.1, ang = Math.atan2(9.4 + zs, RL), len = Math.hypot(RL, 9.4 + zs);
       const rail = (L, x, z, ry) => { const r = new THREE.Mesh(new THREE.BoxGeometry(L, .15, .07), this.railMat); r.position.set(x, -.11, z); r.rotation.y = ry; r.receiveShadow = true; grp.add(r); const h = new THREE.Mesh(new THREE.BoxGeometry(L, .006, .075), this.railHead); h.position.set(x, -.03, z); h.rotation.y = ry; grp.add(h); };
       for (const dz of [-.76, .76]) rail(hx * 2, 0, -9.4 + dz, 0);
       for (const sx of [-1, 1]) {
-        const cx = sx * (hx + RL / 2), cz = (-9.4 - 4.1) / 2, ry = -sx * ang;
+        const cx = sx * (hx + RL / 2), cz = (-9.4 + zs) / 2, ry = -sx * ang;
         for (const dz of [-.76, .76]) rail(len, cx + Math.sin(ry) * dz * 0, cz + dz / Math.cos(ang), ry);
         const bed = new THREE.Mesh(new THREE.BoxGeometry(len, .03, 2.9), this.mats.bed); bed.position.set(cx, -.2, cz); bed.rotation.y = ry; bed.receiveShadow = true; grp.add(bed);
       }
@@ -584,8 +614,8 @@ export class World {
         }
         for (const dz of [-.76, .76]) rail(hx * 2, 0, tz + dz, 0);
         for (const sx of [-1, 1]) {                                       // the fan of turnouts back to the through line
-          const dz0 = -4.1 - tz, ang = Math.atan2(dz0, RL), len = Math.hypot(RL, dz0), ry = -sx * ang;
-          for (const dz of [-.76, .76]) rail(len, sx * (hx + RL / 2), (tz - 4.1) / 2 + dz / Math.cos(ang), ry);
+          const zs2 = this.single ? 0 : -4.1, dz0 = zs2 - tz, ang = Math.atan2(dz0, RL), len = Math.hypot(RL, dz0), ry = -sx * ang;
+          for (const dz of [-.76, .76]) rail(len, sx * (hx + RL / 2), (tz + zs2) / 2 + dz / Math.cos(ang), ry);
         }
       }
     }
@@ -596,7 +626,7 @@ export class World {
     const roof = new THREE.Mesh(new THREE.BoxGeometry(cl, .25, 5.2), std({ color: '#3d6b4a', roughness: .6 })); roof.position.set(0, 4.3, -4.7); roof.castShadow = true; grp.add(roof);
     for (let x = -cl / 2 + 3; x <= cl / 2 - 3; x += 9) { const col = new THREE.Mesh(new THREE.CylinderGeometry(.13, .13, 3.4, 10), std({ color: '#2d4a36', metalness: .5, roughness: .5 })); col.position.set(x, 2.6, -4.7); col.castShadow = true; grp.add(col); }
     // name signs
-    const sign = T.stationSign(st.name.replace(/ \(.+\)/, ''), st.zh);
+    const sign = st.cn ? T.stationSignCN(st.zh, st.py, st.line.stations[st.idx - 1] && st.line.stations[st.idx - 1].zh, st.line.stations[st.idx + 1] && st.line.stations[st.idx + 1].zh) : T.stationSign(st.name.replace(/ \(.+\)/, ''), st.zh);
     const sm = std({ map: sign, roughness: .5 });
     for (const x of [-Lp * .35, 0, Lp * .35]) {
       const pan = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.05, .08), [this.mats.white, this.mats.white, this.mats.white, this.mats.white, sm, sm]); pan.position.set(x, 3.1, -2.6); grp.add(pan);
@@ -687,7 +717,7 @@ export class World {
     const bed = new THREE.Mesh(new THREE.PlaneGeometry(L, 4000), std({ color: '#2a3a3a' })); bed.rotation.x = -Math.PI / 2; bed.position.set(cx, GROUND_Y - .015, 0); grp.add(bed);
     // deck and truss for both tracks
     const step = 9, h = e.big ? 9 : 6.5;
-    for (const zc of [0, NEIGH]) {
+    for (const zc of (this.single ? [0] : [0, NEIGH])) {
       const deck = new THREE.Mesh(new THREE.BoxGeometry(L, .7, 4.2), this.mats.steel); deck.position.set(cx, -.55, zc); deck.receiveShadow = true; grp.add(deck);
       const sl = new THREE.Mesh(new THREE.PlaneGeometry(L, 2.9), this.mats.bed); sl.rotation.x = -Math.PI / 2; sl.position.set(cx, -.19, zc); grp.add(sl);
       for (const tz of [zc - 2.25, zc + 2.25]) {
@@ -700,7 +730,7 @@ export class World {
       }
       for (let x = Math.ceil(a / step) * step; x < b; x += step * 2) { const cr = new THREE.Mesh(new THREE.BoxGeometry(.25, .25, 4.5), this.mats.steel); cr.position.set(x - x0, h - .5, zc); grp.add(cr); }
     }
-    for (let x = Math.ceil(e.x0 / 60) * 60; x < e.x1; x += 60) if (x >= a && x < b) { const pier = new THREE.Mesh(new THREE.BoxGeometry(4, 6, 12), this.mats.concrete); pier.position.set(x - x0, -3.6, -2); grp.add(pier); }
+    for (let x = Math.ceil(e.x0 / 60) * 60; x < e.x1; x += 60) if (x >= a && x < b) { const pier = new THREE.Mesh(new THREE.BoxGeometry(4, 6, 12), this.mats.concrete); pier.position.set(x - x0, -3.6, this.single ? 0 : -2); grp.add(pier); }
     grp.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     return grp;
   }
@@ -709,10 +739,10 @@ export class World {
     const a = Math.max(e.x0, x0), b = Math.min(e.x1, x0 + C); if (b <= a) return null;
     const grp = new THREE.Group(); const L = b - a, cx = (a + b) / 2 - x0;
     // arched tube around both tracks
-    const tube = new THREE.CylinderGeometry(6.2, 6.2, L, 28, 1, true, Math.PI / 2 - 1.75, 3.5); tube.rotateZ(Math.PI / 2); tube.translate(cx, .4, -2.05);
+    const tube = new THREE.CylinderGeometry(6.2, 6.2, L, 28, 1, true, Math.PI / 2 - 1.75, 3.5); tube.rotateZ(Math.PI / 2); tube.translate(cx, .4, this.single ? 0 : -2.05);
     const m = new THREE.Mesh(tube, this.mats.tunnel); m.receiveShadow = true; m.userData.own = true; grp.add(m);
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(L, 12), this.mats.grav); floor.rotation.x = -Math.PI / 2; floor.position.set(cx, -.3, -2.05); grp.add(floor);
-    for (const zc of [0, NEIGH]) { const sl = new THREE.Mesh(new THREE.PlaneGeometry(L, 2.9), this.mats.bed); sl.rotation.x = -Math.PI / 2; sl.position.set(cx, -.19, zc); grp.add(sl); }
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(L, 12), this.mats.grav); floor.rotation.x = -Math.PI / 2; floor.position.set(cx, -.3, this.single ? 0 : -2.05); grp.add(floor);
+    for (const zc of (this.single ? [0] : [0, NEIGH])) { const sl = new THREE.Mesh(new THREE.PlaneGeometry(L, 2.9), this.mats.bed); sl.rotation.x = -Math.PI / 2; sl.position.set(cx, -.19, zc); grp.add(sl); }
     // wall lamps + cable trays
     for (let x = Math.ceil(a / 25) * 25; x < b; x += 25) for (const z of [-7.9, 3.9]) { const l = new THREE.Mesh(new THREE.BoxGeometry(.5, .15, .1), this.mats.lampOn); l.position.set(x - x0, 2.6, z); grp.add(l); }
     for (const z of [-7.8, 3.8]) { const tr = new THREE.Mesh(new THREE.BoxGeometry(L, .12, .3), this.mats.dark); tr.position.set(cx, 1.4, z); grp.add(tr); }

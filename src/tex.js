@@ -287,7 +287,31 @@ export function wheatField(season, size = 512) {
   });
 }
 
+// maize rows on the black soil of the north-east plain (rows are wider apart and darker than wheat; spring = bare soil with sprouts)
+export function cornField(season, size = 512) {
+  return memo('corn' + season, () => {
+    const pal = season === 'summer' ? [[52, 98, 38], [34, 72, 28]] : season === 'autumn' ? [[150, 118, 58], [112, 86, 44]] : season === 'spring' ? [[58, 46, 34], [78, 100, 44]] : [[235, 240, 248], [220, 228, 240]];
+    const c = paint(size, size, (x, y) => { const rows = Math.sin(y / 4.6) * .5 + .5, n = fbm(x / 36, y / 36, 3, size / 36 | 0, size / 36 | 0); const col = mixc(pal[0], pal[1], rows * .65 + n * .35); const l = .88 + pnoise(x / 2, y / 2, size / 2, size / 2) * .12; return [cl(col[0] * l), cl(col[1] * l), cl(col[2] * l), rows]; });
+    return pack(c, 2, [1, 1]);
+  });
+}
+
 // ---------- signs / livery ----------
+// Chinese platform name board: white, big hanzi + pinyin, the previous / next station small at the sides (no real logo, just the style)
+export function stationSignCN(zh, py, prevZh, nextZh, w = 1024, h = 256) {
+  const c = canvas(w, h), g = c.getContext('2d');
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
+  g.fillStyle = '#1f5aa6'; g.fillRect(0, 0, w, h * .09); g.fillRect(0, h * .91, w, h * .09);
+  g.textBaseline = 'middle'; g.textAlign = 'center';
+  let fs = h * .46; const fam = '"PingFang SC","Heiti SC","Microsoft YaHei",sans-serif';
+  g.font = `800 ${fs}px ${fam}`; while (g.measureText(zh).width > w * .5 && fs > 24) { fs -= 4; g.font = `800 ${fs}px ${fam}`; }
+  g.fillStyle = '#111'; g.fillText(zh, w / 2, h * .42);
+  g.fillStyle = '#333'; g.font = `600 ${h * .15}px Arial`; g.fillText(py || '', w / 2, h * .76);
+  g.font = `500 ${h * .12}px ${fam}`; g.fillStyle = '#555';
+  if (prevZh) { g.textAlign = 'left'; g.fillText('← ' + prevZh, w * .03, h * .42); }
+  if (nextZh) { g.textAlign = 'right'; g.fillText(nextZh + ' →', w * .97, h * .42); }
+  return toTex(c, { wrap: false });
+}
 export function stationSign(name, zh, w = 1024, h = 256) {
   const c = canvas(w, h), g = c.getContext('2d');
   g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);

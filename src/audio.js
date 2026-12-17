@@ -2,8 +2,10 @@
 export class Sound {
   constructor() { this.ac = null; this.vol = .7; this.noiseK = 1; this.lastAxle = null; this.ready = false; }
   init() {
-    if (this.ac) { if (this.ac.state === 'suspended') this.ac.resume(); return; }
-    const ac = this.ac = new (window.AudioContext || window.webkitAudioContext)();
+    if (this.ac) { this.ensure(); return; }
+    let ac;
+    try { ac = this.ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); } catch (e) { try { ac = this.ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e2) { this.ac = null; return; } }
+    ac.onstatechange = () => { if (ac.state !== 'running' && ac.state !== 'closed') this.ensure(); };
     this.master = ac.createGain(); this.master.gain.value = this.vol; this.master.connect(ac.destination);
     // reverb (tunnel)
     const len = ac.sampleRate * 2.2, ir = ac.createBuffer(2, len, ac.sampleRate);
@@ -27,6 +29,30 @@ export class Sound {
     this.hum = ac.createGain(); this.hum.gain.value = .015; const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 50; const hf = ac.createBiquadFilter(); hf.type = 'lowpass'; hf.frequency.value = 160; o.connect(hf); hf.connect(this.hum); o.start();
     const hn = ac.createBiquadFilter(); hn.type = 'lowpass'; hn.frequency.value = 900; loop(this.white).connect(hn); const hg = ac.createGain(); hg.gain.value = .006; hn.connect(hg); hg.connect(this.hum); this.hum.connect(this.master);
     this.ready = true;
+    this.loadRail();
+  }
+  // Keep the audio engine alive: the system can suspend or "interrupt" it (Mac sleep, a long fast-forward, switching windows, a Bluetooth
+  // headset coming or going) and WebKit will not always resume it by itself. Resume it, and rebuild it from scratch if it was closed.
+  ensure() {
+    const ac = this.ac; if (!ac) return;
+    if (ac.state === 'closed') { this.ac = null; this.ready = false; this.rail = undefined; this.init(); return; }
+    if (ac.state !== 'running') { try { const p = ac.resume(); p && p.catch && p.catch(() => {}); } catch (e) {} }
+  }
+  _watch(dt) {
+    this._wd = (this._wd || 0) + dt; if (this._wd < 1.5) return; this._wd = 0;
+    this.ensure();
+    if (this.rail === null && (this._railTry = (this._railTry || 0) + 1) <= 4) { this.rail = undefined; this.loadRail(); }   // the recording failed to load: try again
+  }
+  // A real recording of a train running over rail joints (src/rail.m4a, a seamless 2 minute loop). It plays all the time while the train moves:
+  // the faster the train, the faster (and higher) the recording is played and the louder it gets; slowly rolling, it slows right down.
+  async loadRail() {
+    try {
+      const buf = await (await fetch(new URL('./rail.m4a', import.meta.url))).arrayBuffer();
+      const ac = this.ac, b = await new Promise((ok, no) => ac.decodeAudioData(buf, ok, no));
+      const s = ac.createBufferSource(); s.buffer = b; s.loop = true; s.playbackRate.value = .1;
+      const g = ac.createGain(); g.gain.value = 0; s.connect(g); g.connect(this.trainBus); s.start(0, Math.random() * b.duration);
+      this.rail = { src: s, gain: g };
+    } catch (e) { this.rail = null; }
   }
   setVolume(v) { this.vol = v; if (this.master) this.master.gain.setTargetAtTime(v, this.ac.currentTime, .1); }
   setNoise(k) { this.noiseK = k; }
@@ -42,35 +68,41 @@ export class Sound {
     const ac = this.ac, o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.setValueAtTime(freq, t0); if (glide) o.frequency.linearRampToValueAtTime(freq * glide, t0 + dur);
     g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(gain, t0 + .01); g.gain.exponentialRampToValueAtTime(.0001, t0 + dur); o.connect(g); g.connect(dest); o.start(t0); o.stop(t0 + dur + .05);
   }
-  // The rail joint used to be a sharp "ding-dang" click; now it is a creak: a dull thump from the bogie and a two-part
-  // "ga-zhi" of stick-slip friction (a sawtooth whose pitch wobbles fast, through a narrow band-pass), a different one every time.
+  // the original axle clack (also used by the oncoming freight train and the points)
   clack(gain, pan = 0, bright = 1) {
-    if (!this.ready) return; const ac = this.ac, t = ac.currentTime;
-    this.burst(t, .14, 110, 1.0, gain * .5, 'lowpass', this.trainBus, this.brown, pan);
-    const part = (t0, f0, f1, dur, k) => {
-      const o = ac.createOscillator(), lfo = ac.createOscillator(), lg = ac.createGain(), f = ac.createBiquadFilter(), g = ac.createGain();
-      o.type = 'sawtooth'; o.frequency.setValueAtTime(f0, t0); o.frequency.linearRampToValueAtTime(f1, t0 + dur);
-      lfo.type = 'sine'; lfo.frequency.value = 30 + Math.random() * 22; lg.gain.value = f0 * .22; lfo.connect(lg); lg.connect(o.frequency);
-      f.type = 'bandpass'; f.frequency.setValueAtTime(700 + Math.random() * 500 * bright, t0); f.frequency.linearRampToValueAtTime(900 + Math.random() * 700, t0 + dur); f.Q.value = 2.6;
-      g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(gain * k, t0 + .025); g.gain.setValueAtTime(gain * k * .8, t0 + dur * .6); g.gain.exponentialRampToValueAtTime(.0001, t0 + dur);
-      let out = g; if (pan) { const p = ac.createStereoPanner(); p.pan.value = pan; g.connect(p); out = p; }
-      o.connect(f); f.connect(g); out.connect(this.trainBus); o.start(t0); lfo.start(t0); o.stop(t0 + dur + .05); lfo.stop(t0 + dur + .05);
-    };
-    const d1 = .13 + Math.random() * .08, d2 = .16 + Math.random() * .1, base = 130 + Math.random() * 70;
-    part(t + .02, base, base * .8, d1, .5);                                 // "ga": falling
-    part(t + .02 + d1 * .9, base * 1.25, base * 1.55, d2, .42);            // "zhi": rising
+    if (!this.ready) return; const t = this.ac.currentTime;
+    this.burst(t, .07, 1800 * bright, 1.2, gain * .6, 'bandpass', this.trainBus, this.white, pan);
+    this.burst(t, .16, 140, 1.0, gain * 1.2, 'lowpass', this.trainBus, this.brown, pan);
+  }
+  // a creak of rusty friction (not a pitched voice, which sounds like a quacking duck): noise through a narrow band-pass that sweeps slowly,
+  // chopped into rough stick-slip pulses by a jittery low-frequency square wave; different every time
+  creak(gain, pan = 0, bright = 1, dest = this.master, pitch = 1) {
+    if (!this.ready) return; const ac = this.ac, t = ac.currentTime, dur = .42 + Math.random() * .3;
+    const src = ac.createBufferSource(); src.buffer = this.white; src.loop = true;
+    const f = ac.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 7;
+    const f0 = (520 + Math.random() * 260 * bright) * pitch, dir = Math.random() < .5 ? 1 : -1;
+    f.frequency.setValueAtTime(f0, t); f.frequency.linearRampToValueAtTime(f0 * (1 + dir * .45), t + dur);
+    const pulse = ac.createGain(); pulse.gain.value = .5;
+    const lfo = ac.createOscillator(), lg = ac.createGain(); lfo.type = 'square'; lfo.frequency.setValueAtTime(15 + Math.random() * 10, t); lfo.frequency.linearRampToValueAtTime(9 + Math.random() * 10, t + dur);
+    lg.gain.value = .5; lfo.connect(lg); lg.connect(pulse.gain);
+    const g = ac.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain * 1.6, t + .06); g.gain.setValueAtTime(gain * 1.3, t + dur * .7); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    let out = g; if (pan) { const p = ac.createStereoPanner(); p.pan.value = pan; g.connect(p); out = p; }
+    src.connect(f); f.connect(pulse); pulse.connect(g); out.connect(dest);
+    src.start(t, Math.random() * 2); lfo.start(t); src.stop(t + dur + .05); lfo.stop(t + dur + .05);
   }
 
   // per-frame: speed m/s, dist m, env {tunnel, bridge, freight, crossing}
   update(dt, speed, dist, env = {}) {
     if (!this.ready) return;
+    this._watch(dt);
+    if (this.ac.state !== 'running') return;
     const ac = this.ac, t = ac.currentTime, k = this.noiseK, v = Math.min(1, speed / 55);
     const tun = env.tunnel || 0, br = env.bridge ? 1 : 0;
     this.trainBus.gain.setTargetAtTime(k * (1 + tun * .9 + br * .4), t, .2);
-    this.roll.gain.setTargetAtTime(speed > .2 ? .12 + v * .32 : 0, t, .3);
+    this.roll.gain.setTargetAtTime(speed > .2 ? .04 + v * .1 : 0, t, .3);   // the car is sealed: only a faint low rumble
     this.rollF.frequency.setTargetAtTime(180 + v * 420 + br * 120, t, .3);
-    this.hiss.gain.setTargetAtTime(speed > .2 ? v * v * .05 : 0, t, .3);
-    this.wind.gain.setTargetAtTime(v * v * (.05 + tun * .25), t, .3);
+    this.hiss.gain.setTargetAtTime(0, t, .3);
+    this.wind.gain.setTargetAtTime(v * v * tun * .05, t, .3);   // no wind inside a closed car, only a little pressure in tunnels
     this.windF.frequency.setTargetAtTime(400 + v * 900, t, .3);
     this.revSend.gain.setTargetAtTime(.02 + tun * .8, t, .3);
     // flange squeal in tighter curves
@@ -80,9 +112,15 @@ export class Sound {
     // rail joints every 25 m for each axle of our coach (listener at the centre)
     const axles = [-9.9, -7.5, 7.5, 9.9];
     if (this.lastAxle === null) this.lastAxle = axles.map(a => Math.floor((dist + a) / 25));
-    if (speed > .5) axles.forEach((a, i) => {
+    if (this.rail) {
+      // faster = louder (quiet at a crawl, full at ~35 m/s); the pitch only drifts a little with speed so a slow train does not sound like slow motion
+      const rate = Math.min(1.35, Math.max(.75, .75 + .01 * speed)), lv = speed > .6 ? Math.min(1.25, Math.pow(speed / 35, .9)) : 0;
+      this.rail.src.playbackRate.setTargetAtTime(rate, t, .25);
+      this.rail.gain.gain.setTargetAtTime(lv * (env.welded ? .45 : 1) * (1 + tun * .35) * (br ? .85 : 1), t, .3);
+    }
+    if (speed > .5 && this.rail === null) axles.forEach((a, i) => {
       const j = Math.floor((dist + a) / 25);
-      if (j !== this.lastAxle[i]) { this.lastAxle[i] = j; const near = 1 - Math.abs(a) / 14; this.clack((.25 + v * .35) * (.6 + near * .6) * (env.welded ? .35 : 1), a > 0 ? .15 : -.15, br ? .7 : 1); }
+      if (j !== this.lastAxle[i]) { this.lastAxle[i] = j; if (Math.random() > .04 + .5 * v * v) return; const near = 1 - Math.abs(a) / 14; this.clack((.25 + v * .35) * (.6 + near * .6) * (env.welded ? .35 : 1), a > 0 ? .15 : -.15, br ? .7 : 1); }
     }); else this.lastAxle = axles.map(a => Math.floor((dist + a) / 25));
   }
   // switches at stations: a quick volley of clacks
@@ -93,20 +131,26 @@ export class Sound {
     const f = this.ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 2400; g.connect(f); f.connect(this.master); f.connect(this.revSend);
     for (const fr of [311, 370, 466]) { const o = this.ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = fr; o.connect(g); o.start(t); o.stop(t + d + .05); }
   }
-  bell(gain = .1, pan = 0) { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, 1640, .35, gain, 'triangle'); this.tone(t, 3280, .2, gain * .3, 'sine'); }
+  // the level-crossing bell: a rusty creak instead of a ring
+  bell(gain = .1, pan = 0) { if (!this.ready) return; this.creak(gain * 3.2, pan, 1.2, this.master, 1.15); }
   freightPass(dur) {
-    if (!this.ready) return; const ac = this.ac, t = ac.currentTime;
-    const s = ac.createBufferSource(); s.buffer = this.white; s.loop = true; const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 900; const g = ac.createGain();
-    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.5 * this.noiseK + .05, t + .25); g.gain.setValueAtTime(.4 * this.noiseK + .04, t + dur - .4); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-    const p = ac.createStereoPanner(); p.pan.setValueAtTime(-.8, t); p.pan.linearRampToValueAtTime(-.5, t + dur);
-    s.connect(f); f.connect(g); g.connect(p); p.connect(this.master); s.start(t); s.stop(t + dur + .1);
+    if (!this.ready) return; const ac = this.ac, t = ac.currentTime, K = this.noiseK, tail = 3.2;
+    // the air rush of the oncoming train: it swells as the nose arrives, holds while the cars go by, and when the tail has passed it dies away
+    // slowly (turbulence trailing behind the train) with the filter closing, instead of cutting off
+    const s = ac.createBufferSource(); s.buffer = this.white; s.loop = true; const f = ac.createBiquadFilter(); f.type = 'lowpass'; const g = ac.createGain();
+    f.frequency.setValueAtTime(700, t); f.frequency.linearRampToValueAtTime(950, t + Math.min(1, dur * .3)); f.frequency.setValueAtTime(950, t + dur); f.frequency.setTargetAtTime(260, t + dur, 1.1);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.5 * K + .05, t + .35);
+    g.gain.setValueAtTime(.42 * K + .045, t + Math.max(.4, dur - .3)); g.gain.setTargetAtTime(.0001, t + dur, 1.0);
+    const p = ac.createStereoPanner(); p.pan.setValueAtTime(-.8, t); p.pan.linearRampToValueAtTime(-.5, t + dur); p.pan.linearRampToValueAtTime(-.2, t + dur + tail);
+    s.connect(f); f.connect(g); g.connect(p); p.connect(this.master); s.start(t); s.stop(t + dur + tail + .2);
     // freight axle clatter
     const n = Math.floor(dur * 7); for (let i = 0; i < n; i++) setTimeout(() => this.clack(.35 * this.noiseK + .05, -.6, .8), i * (1000 / 7) + Math.random() * 40);
   }
   // air-pressure thump when two trains' noses meet + window rattle
   pressure() { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, .35, 90, .8, .9 * this.noiseK + .1, 'lowpass', this.master, this.brown); for (let i = 0; i < 5; i++) this.burst(t + .05 + i * .07, .05, 2600, 3, .05 * this.noiseK + .01, 'bandpass', this.master, this.white); }
   blind() { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, .55, 1400, .7, .06, 'bandpass', this.master, this.white); this.tone(t + .55, 160, .08, .05, 'sine'); }
-  chime() { if (!this.ready) return; const t = this.ac.currentTime; [[659, 0], [523, .32], [784, .64]].forEach(([f, d]) => { this.tone(t + d, f, 1.1, .07, 'sine'); this.tone(t + d, f * 2, .6, .015, 'sine'); }); }
+  // the on-board announcement cue: three creaks, the middle one lower
+  chime() { if (!this.ready) return; [[0, 1.1], [.5, .85], [1.0, 1.25]].forEach(([d, pt]) => setTimeout(() => this.creak(.2, 0, 1, this.master, pt), d * 1000)); }
   beep(ok = true) { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, ok ? 1760 : 420, .12, .06, 'square'); if (ok) this.tone(t + .13, 2350, .1, .05, 'square'); }
   knock() { if (!this.ready) return; for (let i = 0; i < 3; i++) { const t = this.ac.currentTime + i * .22; this.burst(t, .09, 220, 2, .5, 'bandpass', this.master, this.brown); } }
   doorSlide() { if (!this.ready) return; const t = this.ac.currentTime; this.burst(t, .7, 500, .5, .15, 'bandpass', this.master, this.white); this.tone(t + .65, 90, .15, .08, 'sine'); }
@@ -132,6 +176,8 @@ export class Sound {
   chew() { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < 4; i++) this.burst(t + i * .38 + Math.random() * .05, .12, 260 + Math.random() * 120, 1.2, .025, 'lowpass', this.master, this.brown); }
   crunch() { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < 5; i++) this.burst(t + i * .05, .04, 2600 + Math.random() * 1500, 1.5, .05, 'bandpass', this.master, this.white); }
   scrape() { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, 3100 + Math.random() * 500, .12, .006, 'sine'); this.burst(t, .14, 3600, 4, .012, 'bandpass', this.master, this.white); }
+  // brushing teeth: quick back-and-forth scrubs
+  brush() { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < 14; i++) this.burst(t + i * .13 + Math.random() * .02, .1, 3200 + (i % 2) * 700, 1.2, .03, 'bandpass', this.master, this.white); }
   wrapper() { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < 8; i++) this.burst(t + i * .06 + Math.random() * .03, .05, 3500 + Math.random() * 3000, 1, .03, 'highpass', this.master, this.white); }
   sizzle(dur = 3) { if (!this.ready) return; const t = this.ac.currentTime; for (let i = 0; i < dur * 14; i++) this.burst(t + i / 14 + Math.random() * .05, .05 + Math.random() * .09, 4500 + Math.random() * 3500, 1.4, .01 + Math.random() * .012, 'highpass', this.master, this.white); }
   spoon() { if (!this.ready) return; const t = this.ac.currentTime; this.tone(t, 4200 + Math.random() * 800, .25, .012, 'sine'); this.tone(t + .03, 6100, .15, .006, 'sine'); }
@@ -144,11 +190,19 @@ export class Sound {
 
 // ---- speech ----
 let voices = [];
-function loadVoices() { voices = speechSynthesis.getVoices(); }
+function loadVoices() { try { voices = speechSynthesis.getVoices(); } catch (e) {} }
 if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+export const hasVoice = lang => { if (!voices.length) loadVoices(); return voices.some(v => v.lang.replace('_', '-').slice(0, 2) === lang.slice(0, 2)); };
 export function say(text, lang = 'ru-RU', rate = .95) {
-  if (!window.speechSynthesis) return;
-  const u = new SpeechSynthesisUtterance(text); u.lang = lang; u.rate = rate; u.pitch = 1.02;
-  const v = voices.find(v => v.lang === lang && /Milena|Yuri|Katya|Google/.test(v.name)) || voices.find(v => v.lang.startsWith(lang.slice(0, 2)));
-  if (v) u.voice = v; speechSynthesis.speak(u);
+  const ss = window.speechSynthesis; if (!ss || !window.SpeechSynthesisUtterance) return;
+  try {
+    if (!voices.length) loadVoices();
+    if (ss.paused) ss.resume();
+    if (ss.pending && !ss.speaking) ss.cancel();                  // the speech queue sometimes jams in WebKit: clear it and carry on
+    const u = new SpeechSynthesisUtterance(text); u.lang = lang; u.rate = rate; u.pitch = 1.02; u.volume = 1;
+    const v = voices.find(v => v.lang === lang && /Milena|Yuri|Katya|Google/.test(v.name)) || voices.find(v => v.lang.replace('_', '-') === lang) || voices.find(v => v.lang.startsWith(lang.slice(0, 2)));
+    if (!v && lang.slice(0, 2) !== 'ru') return;                  // no voice for that language (e.g. Chinese): stay silent, the subtitle still shows
+    if (v) u.voice = v;
+    ss.speak(u);
+  } catch (e) {}
 }

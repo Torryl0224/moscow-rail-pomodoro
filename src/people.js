@@ -65,6 +65,7 @@ export function makePerson(o = {}) {
     const cuff = new THREE.Mesh(new THREE.CylinderGeometry(.043, .043, .025, 10), kind === 'conductor' ? red : coat); cuff.position.y = -.23; el.add(cuff);
     const hand = new THREE.Mesh(new THREE.BoxGeometry(.06, .09, .03), skin); hand.position.y = -.29; hand.castShadow = true; el.add(hand);
     const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(.012, .03, 4, 6), skin); thumb.position.set(-side * .025, -.27, .02); thumb.rotation.z = side * .5; el.add(thumb);
+    for (let k = 0; k < 4; k++) { const fg = new THREE.Mesh(new THREE.CapsuleGeometry(.0085, .03 - Math.abs(k - 1.5) * .004, 3, 6), skin); fg.position.set((k - 1.5) * .0145, -.352, .004); el.add(fg); }
     const grip = new THREE.Group(); grip.position.y = -.31; el.add(grip);
     return { sh, el, grip };
   }

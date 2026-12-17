@@ -7,6 +7,7 @@
 //     col: '#hex', kind: 'liquid' | 'chunk' | 'grain', obj?: Object3D (hand-held piece) } }
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { GOOD, hash01 } from './goods.js';
 
 // ---------- small helpers ----------
 const MC = new Map();
@@ -204,7 +205,43 @@ export function makeDish(kind) {
   const make = BUILD[kind] || BUILD.cutlet;
   make(g);
   g.traverse(o => { if (o.isMesh) { o.castShadow = o.castShadow !== false; o.receiveShadow = true; } });
+  g.userData.pack = packaging(g, kind);
   return g;
+}
+
+// Dining-car packaging: soups come under a crimped foil lid, everything else under a clear cling film with a paper label.
+// main.js peels it off (see unwrapStep) the moment the passenger starts eating.
+const FOIL = new Set(['borsch', 'solyanka', 'porridge']), NOPACK = new Set(['mors']);
+function packaging(g, kind) {
+  if (NOPACK.has(kind)) return null;
+  const bb = new THREE.Box3().setFromObject(g), sz = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+  const pk = new THREE.Group(); pk.name = 'pack'; const rad = Math.max(sz.x, sz.z) / 2;
+  if (FOIL.has(kind)) {
+    const foil = new THREE.MeshStandardMaterial({ color: '#d9dce0', metalness: .95, roughness: .28 });
+    const lid = new THREE.Mesh(new THREE.CylinderGeometry(rad * .8, rad * .8, .004, 36), foil); lid.position.set(c.x, bb.max.y - .004, c.z); pk.add(lid);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(rad * .8, .004, 6, 36), foil); rim.rotation.x = Math.PI / 2; rim.position.set(c.x, bb.max.y - .004, c.z); pk.add(rim);
+    const tab = new THREE.Mesh(new THREE.BoxGeometry(.03, .002, .012), foil); tab.position.set(c.x + rad * .8, bb.max.y - .002, c.z); pk.add(tab);
+    pk.userData.kind = 'foil';
+  } else {
+    const film = new THREE.MeshPhysicalMaterial({ color: '#ffffff', transparent: true, opacity: .2, roughness: .05, clearcoat: 1, side: THREE.DoubleSide, depthWrite: false });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2), film); dome.scale.set(rad * .98, Math.max(.025, sz.y * 1.05), rad * .98); dome.position.set(c.x, bb.min.y, c.z); pk.add(dome);
+    const knot = new THREE.Mesh(new THREE.SphereGeometry(.012, 8, 6), film); knot.position.set(c.x, bb.min.y + Math.max(.025, sz.y * 1.05), c.z); pk.add(knot);
+    pk.userData.kind = 'film';
+  }
+  // paper label on the front (+z): "Вагон-ресторан"
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 96; const x = cv.getContext('2d');
+  x.fillStyle = '#f6f3ea'; x.fillRect(0, 0, 256, 96); x.fillStyle = '#c8102e'; x.fillRect(0, 0, 256, 22); x.fillStyle = '#fff'; x.font = '700 16px Arial'; x.fillText('РЖД · ВАГОН-РЕСТОРАН', 10, 17);
+  x.fillStyle = '#222'; x.font = '700 28px Arial'; x.fillText(kind.slice(0, 12).toUpperCase(), 10, 62); x.font = '14px Arial'; x.fillStyle = '#555'; x.fillText('Приятного аппетита', 10, 86);
+  const lt = new THREE.CanvasTexture(cv); lt.colorSpace = THREE.SRGBColorSpace;
+  const label = new THREE.Mesh(new THREE.PlaneGeometry(.07, .026), new THREE.MeshStandardMaterial({ map: lt, roughness: .8 })); label.position.set(c.x, bb.min.y + .012, bb.max.z + .001); pk.add(label);
+  g.add(pk); return pk;
+}
+export function unwrapStep(pk, k) {
+  // k 0..1: foil lid lifts, tilts and slides off; film shrinks upward and fades, then the label peels away
+  const e = k * k * (3 - 2 * k);
+  if (!pk.userData.base) pk.userData.base = pk.position.clone();
+  pk.position.y = pk.userData.base.y + e * .09; pk.rotation.z = e * (pk.userData.kind === 'foil' ? .9 : .2); pk.position.x = pk.userData.base.x + e * .07;
+  pk.traverse(o => { if (o.isMesh && o.material) { if (!o.userData.m) { o.userData.m = o.material.clone(); o.material = o.userData.m; o.userData.o0 = o.material.opacity; } o.material.transparent = true; o.material.opacity = (o.userData.o0 ?? 1) * (1 - Math.max(0, (k - .55) / .45)); } });
 }
 
 const BUILD = {
@@ -538,7 +575,7 @@ export function addLeftovers(dish, y = .0105, R = .07) {
 // ---------- vending machine snacks (on the table or in your hand) ----------
 export const SNACKS = [
   { id: 'water', zh: '矿泉水', ru: 'Вода питьевая', price: 10, e: '💧', d: '0.5 升，不含气', eat: 'drink', bites: 5 },
-  { id: 'noodles', zh: '杯面', ru: 'Лапша быстрого приготовления', price: 20, e: '🍜', d: '去开水炉接热水，泡 3 分钟', eat: 'spoon', bites: 8, needsWater: true },
+  { id: 'noodles', zh: '杯面', ru: 'Лапша быстрого приготовления', price: 16, e: '🍜', d: '去开水炉接热水，泡 3 分钟', eat: 'spoon', bites: 8, needsWater: true },
   { id: 'choc', zh: '牛奶巧克力', ru: 'Шоколад молочный', price: 15, e: '🍫', d: '经典的女孩包装巧克力', eat: 'hand', bites: 4 },
   { id: 'chips', zh: '薯片', ru: 'Чипсы', price: 15, e: '🥔', d: '酸奶油洋葱味', eat: 'hand', bites: 6 },
   { id: 'wafers', zh: '威化饼', ru: 'Вафли', price: 10, e: '🧇', d: '榛子奶油夹心', eat: 'hand', bites: 4 },
@@ -554,7 +591,7 @@ export const SNACKS = [
 export function makeSnack(id) {
   seed = 99 + id.length * 13;
   const g = new THREE.Group(); g.userData.snack = id;
-  const E = eater((SNACKS.find(s => s.id === id) || {}).eat || 'hand');
+  const E = eater(((SNACKS.find(s => s.id === id) || GOOD[id]) || {}).eat || 'hand');
   const label = (bg, fg, text, sub = '') => canvasTex(256, 128, (c, w, h) => { c.fillStyle = bg; c.fillRect(0, 0, w, h); c.fillStyle = fg; c.font = '700 34px Arial'; c.textAlign = 'center'; c.fillText(text, w / 2, h * .5); c.font = '500 18px Arial'; c.fillText(sub, w / 2, h * .78); });
   if (id === 'water' || id === 'coffee') {
     const isW = id === 'water';
@@ -620,6 +657,30 @@ export function makeSnack(id) {
     const cup = mesh(new THREE.CylinderGeometry(.034, .024, .06, 20, 1, true), std({ map: TX.crust('#d9a858', '#b07a32'), roughness: .7, side: THREE.DoubleSide }), 0, .03, 0, g); void cup;
     const p = []; for (let i = 0; i < 3; i++) p.push(mesh(new THREE.SphereGeometry(.03 - i * .004, 18, 12), std({ color: '#fbf6ea', roughness: .35 }), 0, .06 + i * .02, 0, g));
     piecesPart(E, p.reverse(), '#fbf6ea', 1, 'chunk', true);
+  } else if (GOOD[id]) {    // any other good has no hand-built model: a labelled bottle / cup / pack, colour from the id
+    const G = GOOD[id], hue = hash01(id), hex = '#' + new THREE.Color().setHSL(hue, .5, .42).getHexString(), word = G.ru.replace(/[«»(),.]/g, '').split(' ').filter(w => w.length > 2)[0] || G.ru;
+    const tag = canvasTex(256, 128, (c, w, h) => { c.fillStyle = hex; c.fillRect(0, 0, w, h); c.fillStyle = '#fff'; c.textAlign = 'center'; c.font = '56px Arial'; c.fillText(G.e, w / 2, h * .56); c.font = '700 22px Arial'; c.fillText(word.toUpperCase().slice(0, 13), w / 2, h * .9); });
+    const n = G.bites || 4;
+    if (G.eat === 'drink') {
+      const tall = G.cat === 'alc' ? .26 : .2, r = G.cat === 'alc' ? .03 : .028;
+      mesh(new THREE.CylinderGeometry(r, r, tall * .75, 24), phys({ color: hex, roughness: .12, transmission: .5, transparent: true, opacity: .65 }), 0, tall * .375, 0, g);
+      mesh(new THREE.CylinderGeometry(r * .45, r, tall * .12, 24), phys({ color: hex, roughness: .12, transparent: true, opacity: .65 }), 0, tall * .81, 0, g);
+      mesh(new THREE.CylinderGeometry(r * .45, r * .45, tall * .16, 16), phys({ color: hex, roughness: .12, transparent: true, opacity: .65 }), 0, tall * .95, 0, g);
+      mesh(new THREE.CylinderGeometry(r * 1.01, r * 1.01, tall * .34, 24, 1, true), std({ map: tag, roughness: .5, side: THREE.DoubleSide }), 0, tall * .36, 0, g);
+      mesh(new THREE.CylinderGeometry(r * .5, r * .5, .014, 12), std({ color: '#d9d9d9', metalness: .8, roughness: .3 }), 0, tall + .005, 0, g);
+      const liq = mesh(new THREE.CylinderGeometry(r * .9, r * .9, tall * .7, 20), std({ color: hex, roughness: .3, transparent: true, opacity: .5 }), 0, tall * .36, 0, g);
+      E.parts.push({ n, k: 0, take: k => { liq.scale.y = Math.max(.02, 1 - k); liq.position.y = .004 + tall * .35 * (1 - k); return { p: g.localToWorld(V3(0, tall * .75, 0)), col: hex, kind: 'liquid' }; } });
+    } else if (G.eat === 'spoon') {
+      mesh(new THREE.CylinderGeometry(.04, .03, .09, 28, 1, true), std({ map: tag, roughness: .5, side: THREE.DoubleSide }), 0, .045, 0, g);
+      mesh(new THREE.CircleGeometry(.03, 24).rotateX(-Math.PI / 2), std({ color: '#efe9de' }), 0, .002, 0, g);
+      const fill = mesh(new THREE.CircleGeometry(.038, 28).rotateX(-Math.PI / 2), std({ color: '#b98a4a', roughness: .5 }), 0, .075, 0, g);
+      const lid = mesh(new THREE.CylinderGeometry(.042, .042, .004, 28), std({ color: '#d9dbdf', metalness: .6, roughness: .3 }), 0, .092, -.045, g); lid.rotation.x = -.5;
+      E.parts.push({ n, k: 0, take: k => { fill.position.y = .075 - .06 * k; if (k >= 1) fill.visible = false; return { p: g.localToWorld(V3(0, fill.position.y, .01)), col: '#b98a4a', kind: 'grain' }; } });
+    } else {
+      mesh(new RoundedBoxGeometry(.09, .028, .13, 2, .006), std({ map: tag, roughness: .45 }), 0, .014, 0, g);
+      const pcs = []; for (let i = 0; i < n; i++) pcs.push(mesh(new RoundedBoxGeometry(.034, .012, .024, 2, .004), std({ color: new THREE.Color().setHSL((hue + .08) % 1, .45, .6), roughness: .55 }), .085, .008 + (i % 2) * .001, -.045 + i * .03, g));
+      piecesPart(E, pcs, '#c9a064', 1, 'chunk', true);
+    }
   }
   g.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   return finalize(g, E);

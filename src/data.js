@@ -15,12 +15,21 @@ export const REGIONS = {
   south:    { zh: '库班', trees: { poplar: .5, birch: .2, pine: .3 }, forest: .2, fields: .75, villages: .5, hills: 30, water: .1, sunflower: true, soil: '#7d8a43' },
   coast:    { zh: '黑海沿岸', trees: { cypress: .4, pine: .35, poplar: .25 }, forest: .45, fields: .05, villages: .45, hills: 520, water: .0, sea: true, tunnels: true, soil: '#5f7a3a' },
   fareast:  { zh: '远东', trees: { birch: .35, pine: .25, spruce: .4 }, forest: .7, fields: .2, villages: .2, hills: 220, water: .15, soil: '#4f6a34' },
+  // China side (the game-ised international through train): corn / black soil plain and the Zhangguangcai hills
+  dongbei:  { zh: '东北平原', trees: { poplar: .6, birch: .3, pine: .1 }, forest: .12, fields: .82, villages: .45, hills: 15, water: .1, corn: true, soil: '#3f3528' },
+  dbshan:   { zh: '张广才岭', trees: { birch: .35, pine: .35, spruce: .3 }, forest: .7, fields: .25, villages: .2, hills: 240, water: .15, corn: true, soil: '#4b4530' },
 };
 
 // [name, km, zh, lat, lon, region, major(stops)]
 const L = (id, ru, zh, color, terminal, trainDay, avgDay, avgNight, stations) => ({ id, ru, zh, color, terminal, trainDay, avgDay, avgNight,
   stations: stations.map(([name, km, szh, lat, lon, region, major]) => ({ name, km, zh: szh, lat, lon, region, major: major !== 0 })) });
 
+// ---- money: the game still stores the balance as "stars" (S.pts - old saves and save codes keep working) and every price / reward in the code is in stars.
+// What the player sees is roubles: 1 star = RUB_PER_STAR ₽ (5), so water ~55 ₽, noodles ~90 ₽, a diner meal 200-700 ₽, a SIM 450-900 ₽, linen 350 ₽, SV unlock 5 000 ₽.
+// Always show money through fmtMoney(stars[, signed]) -> "1 250 ₽" / "+180 ₽" / "−350 ₽".
+export const RUB_PER_STAR = 5;
+export const fmtMoney = (stars, signed) => { const n = Math.round((+stars || 0) * RUB_PER_STAR), g = String(Math.abs(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0'); return (n < 0 ? '\u2212' : signed && n > 0 ? '+' : '') + g + '\u00a0₽'; };
+export const CN_LINE_ON = false;   // China line (Vladivostok-Harbin) is ON HOLD; set true to bring the partial implementation back
 export const LINES = [
   L('okt', 'Октябрьская магистраль', '十月铁路 · 莫斯科—圣彼得堡', '#c62828', 'Ленинградский вокзал', 'Сапсан', 165, 75, [
     ['Москва-Пасс. (Ленинградский)', 0, '莫斯科 列宁格勒站', 55.776, 37.655, 'central'],
@@ -154,10 +163,36 @@ export const LINES = [
     ['Ярцево', 333, '亚尔采沃', 55.06, 32.69, 'central'],
     ['Смоленск', 419, '斯摩棱斯克', 54.786, 32.05, 'central'],
   ]),
+  // ---- game-ised China line (appended LAST so every existing station id stays the same). All km / coordinates are rough game values. ----
+  // ON HOLD (user paused China work): the line is only included when CN_LINE_ON is true.
+  ...(CN_LINE_ON ? [L('cn1', 'Владивосток — Харбин (через Суйфэньхэ)', '中俄国际联运列车 · 符拉迪沃斯托克—绥芬河—哈尔滨', '#c41e3a', 'Владивосток', 'cn', 70, 60, [
+    ['Владивосток', 0, '符拉迪沃斯托克', 43.112, 131.88, 'fareast'],
+    ['Уссурийск', 112, '乌苏里斯克', 43.8, 131.95, 'fareast'],
+    ['Гродеково', 221, '格罗捷阔沃', 44.40, 131.38, 'fareast'],
+    ['Суйфэньхэ', 247, '绥芬河', 44.41, 131.15, 'dongbei'],
+    ['Сячэнцзы', 335, '下城子', 44.66, 130.47, 'dbshan', 0],
+    ['Мулин', 365, '穆棱', 44.92, 130.52, 'dbshan'],
+    ['Муданьцзян', 440, '牡丹江', 44.58, 129.62, 'dbshan'],
+    ['Хайлинь', 465, '海林', 44.57, 129.38, 'dbshan', 0],
+    ['Хэндаохэцзы', 520, '横道河子', 44.80, 129.03, 'dbshan', 0],
+    ['Ябули', 590, '亚布力', 44.93, 128.50, 'dbshan'],
+    ['Имяньпо', 645, '一面坡', 45.07, 128.05, 'dongbei', 0],
+    ['Шанчжи', 666, '尚志', 45.21, 127.96, 'dongbei'],
+    ['Ачэн', 770, '阿城', 45.54, 126.95, 'dongbei', 0],
+    ['Харбин', 795, '哈尔滨', 45.76, 126.63, 'dongbei'],
+  ])] : []),
 ];
+// extras of the China line: border stations (border 'ru' / 'cn', gauge = bogie exchange, dwell in s), pinyin for the station signs; cn = Chinese side
+export const CN_BORDER_KM = 247;
+const CN_EXTRA = { 'Гродеково': { border: 'ru', dwell: 3600 }, 'Суйфэньхэ': { border: 'cn', gauge: true, dwell: 3600, py: 'Suífēnhé' },
+  'Сячэнцзы': { py: 'Xiàchéngzi' }, 'Мулин': { py: 'Mùlíng' }, 'Муданьцзян': { py: 'Mǔdānjiāng' }, 'Хайлинь': { py: 'Hǎilín' },
+  'Хэндаохэцзы': { py: 'Héngdàohézi' }, 'Ябули': { py: 'Yàbùlì' }, 'Имяньпо': { py: 'Yímiànpō' }, 'Шанчжи': { py: 'Shàngzhì' },
+  'Ачэн': { py: 'Āchéng' }, 'Харбин': { py: 'Hā\'ěrbīn' } };
+if (CN_LINE_ON) { LINES[LINES.length - 1].cn = true; LINES[LINES.length - 1].border = 'Суйфэньхэ';
+  LINES[LINES.length - 1].stations.forEach(s => { Object.assign(s, CN_EXTRA[s.name] || {}); s.cn = s.km >= CN_BORDER_KM; }); }
 LINES.forEach(l => l.stations.forEach((s, i) => { s.line = l; s.idx = i; s.id = l.id + i; }));
 
-// car classes: price in ★, max distance km, noise factor, point multiplier
+// car classes: unlock price in stars (shown in ₽ via fmtMoney), max distance km, noise factor, income multiplier
 export const CARS = [
   { id: 'seat', ru: 'Сидячий вагон', zh: '二等座 (2+2)', price: 0, range: 700, noise: 1.0, mult: 1.0 },
   { id: 'plac', ru: 'Плацкарт', zh: '硬卧 · 开放式', price: 120, range: 1500, noise: .75, mult: 1.1 },
@@ -172,10 +207,11 @@ export const STAFF = [
   { id: 'tea', t: '14:00', zh: '下午茶时间', ru: 'Чай, кофе, печенье! Горячий чай в подстаканниках!', bubble: 'Чай?', item: 'tea' },
   { id: 'dinner', t: '18:30', zh: '晚餐时间', ru: 'Добрый вечер! Ужин. Вагон-ресторан открыт.', bubble: 'Ужин!', item: 'dinner', menu: 'dinner' },
   { id: 'linen', t: '21:30', zh: '铺床时间', ru: 'Постельное бельё, пожалуйста. Приятного отдыха.', bubble: 'Бельё', item: 'linen' },
+  { id: 'supper', t: '22:00', zh: '夜宵 · 洗漱用品', ru: 'Ночной буфет. Перекусить? Зубная щётка, полотенце?', bubble: 'Ночной буфет', item: 'supper', menu: 'supper' },
   { id: 'night', t: '23:00', zh: '熄灯时间', ru: 'Спокойной ночи. Свет в вагоне приглушается.', bubble: 'Спокойной ночи', item: 'night' },
 ];
 
-// ---- dining-car menu (breakfast is included in the ticket; lunch & dinner are bought with ★) ----
+// ---- dining-car menu (breakfast is included in the ticket; lunch & dinner are bought with cash) ----
 // dish: which 3D plate gets served (see dish() in main.js)
 export const MENU = {
   breakfast: {
@@ -211,6 +247,28 @@ export const MENU = {
       { id: 'medovik', ru: 'Медовик', zh: '蜂蜜蛋糕', d: '多层蜂蜜蛋糕配奶油', e: '🍰', price: 45, dish: 'medovik' },
       { id: 'mors2', ru: 'Клюквенный морс', zh: '蔓越莓果汁', d: '冰镇自制莓果饮', e: '🍹', price: 15, dish: 'mors' },
     ] },
+  supper: {
+    zh: '夜宵 · 洗漱用品 · 夜间小推车', ru: 'Ночной буфет',
+    intro: ['Добрый вечер! Ночной буфет: пельмени, пирожки, сырники, чай. А ещё есть зубные щётки, мыло и полотенца. Что вам предложить?', '晚上好！夜间小推车：饺子、馅饼、奶渣饼、热饮，还有牙刷牙膏、香皂和毛巾。您需要什么？'],
+    note: '夜宵和洗漱用品都用现金买。夜宵会放到桌上；洗漱用品放进你的包里，到「洗漱」时间按 G 去洗漱就会用掉一份。',
+    items: [
+      { id: 'n_pelmeni', ru: 'Пельмени', zh: '夜宵 · 俄式饺子', d: '热腾腾的小饺子，黄油和莳萝', e: '🥟', price: 45, dish: 'pelmeni' },
+      { id: 'n_pirozhki', ru: 'Пирожки с капустой', zh: '夜宵 · 卷心菜馅饼', d: '三个烤馅饼，当夜宵正好', e: '🥐', price: 20, dish: 'pirozhki' },
+      { id: 'n_syrniki', ru: 'Сырники', zh: '夜宵 · 奶渣饼', d: '金黄的奶渣小饼，配酸奶油', e: '🧀', price: 25, dish: 'syrniki' },
+      { id: 'n_medovik', ru: 'Медовик', zh: '夜宵 · 蜂蜜蛋糕', d: '一块多层蜂蜜蛋糕', e: '🍰', price: 30, dish: 'medovik' },
+      { id: 'n_mors', ru: 'Клюквенный морс', zh: '夜宵 · 蔓越莓果汁', d: '冰镇自制莓果饮', e: '🍹', price: 12, dish: 'mors' },
+      { id: 'k_brush', ru: 'Зубная щётка и паста', zh: '洗漱用品 · 牙刷牙膏', d: '一套旅行装，够刷 2 次', e: '🪥', price: 15, kit: true, uses: 2 },
+      { id: 'k_soap', ru: 'Мыло и полотенце', zh: '洗漱用品 · 香皂毛巾', d: '小块香皂加一条毛巾，够用 3 次', e: '🧼', price: 25, kit: true, uses: 3 },
+      { id: 'a_comb', ru: 'Расчёска', zh: '洗漱用品 · 梳子', d: '塑料小梳子，买一次一直有', e: '💇', price: 6, amen: 'comb' },
+      { id: 'a_razor', ru: 'Бритва', zh: '洗漱用品 · 剃须刀', d: '一次性剃须刀加泡沫，买一次一直有', e: '🪒', price: 12, amen: 'razor' },
+      { id: 'a_shampoo', ru: 'Шампунь', zh: '洗漱用品 · 洗发水', d: '旅行装洗发水，买一次一直有', e: '🧴', price: 10, amen: 'shampoo' },
+      { id: 'a_cream', ru: 'Крем для рук', zh: '洗漱用品 · 护手霜', d: '车厢里干燥，洗完擦一点', e: '🤲', price: 10, amen: 'cream' },
+      { id: 'a_mouth', ru: 'Ополаскиватель', zh: '洗漱用品 · 漱口水', d: '薄荷味，买一次一直有', e: '🫧', price: 10, amen: 'mouth' },
+      { id: 'a_mask', ru: 'Маска для сна', zh: '夜间用品 · 眼罩', d: '睡觉不被灯光吵醒，次日早上有睡眠奖励', e: '😴', price: 12, amen: 'mask' },
+      { id: 'a_plugs', ru: 'Беруши', zh: '夜间用品 · 耳塞', d: '邻座的呼噜声小很多，次日早上有睡眠奖励', e: '👂', price: 8, amen: 'plugs' },
+      { id: 'a_slip', ru: 'Тапочки', zh: '夜间用品 · 拖鞋', d: '一次性小拖鞋，次日早上有睡眠奖励', e: '🩴', price: 10, amen: 'slip' },
+      { id: 'k_wipes', ru: 'Влажные салфетки', zh: '洗漱用品 · 湿巾', d: '一包湿巾，应急擦脸 1 次', e: '🧻', price: 8, kit: true, uses: 1 },
+    ] },
 };
 
 export const lerp = (a, b, t) => a + (b - a) * t;
@@ -222,22 +280,41 @@ const PERF = {
   'Сапсан':   { vmax: 250, acc: .45, dec: .6, lat: 1.0 },
   'Ласточка': { vmax: 160, acc: .55, dec: .7, lat: 1.0 },
   'night':    { vmax: 140, acc: .28, dec: .45, lat: .85 },
+  'cn':       { vmax: 120, acc: .3, dec: .45, lat: .85 },        // the game-ised international train: a plain 120 km/h cap on every class
 };
-const BIGST = /Москва|Петербург|Тверь|Нижний|Екатеринбург|Новосибирск|Омск|Красноярск|Иркутск|Хабаровск|Владивосток|Пермь|Ярославль|Вологда|Архангельск|Мурманск|Петрозаводск|Воронеж|Ростов|Краснодар|Сочи|Смоленск|Тюмень|Чита|Улан-Удэ|Владимир|Киров|Рязань|Самара|Казань/;
-const HILLY = { urals: 1, baikal: 1, karelia: 1, arctic: 1, caucasus: 1, south: 1, far_east: 1, taiga: 1 };
+const BIGST = /Москва|Петербург|Тверь|Нижний|Екатеринбург|Новосибирск|Омск|Красноярск|Иркутск|Хабаровск|Владивосток|Пермь|Ярославль|Вологда|Архангельск|Мурманск|Петрозаводск|Воронеж|Ростов|Краснодар|Сочи|Смоленск|Тюмень|Чита|Улан-Удэ|Владимир|Киров|Рязань|Самара|Казань|Харбин|Муданьцзян|Суйфэньхэ/;
+const HILLY = { urals: 1, baikal: 1, karelia: 1, arctic: 1, caucasus: 1, south: 1, far_east: 1, taiga: 1, dbshan: 1 };
 function hashS(str) { let h = 2166136261; for (const c of str) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
 function rngS(seed) { let a = seed >>> 0 || 1; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 
 // route between two stations on the same line
+const SINGLE = new Set(['mur', 'trs']);
+export const isSingle = id => SINGLE.has(id);
 export function mkRoute(a, b, car) {
   if (!a || !b || a === b) return { err: '请选择两个不同的车站' };
   if (a.line !== b.line) return { err: '两站不在同一条线上' };
   const line = a.line, dir = b.idx > a.idx ? 1 : -1, list = [];
   for (let i = a.idx; i !== b.idx + dir; i += dir) list.push(line.stations[i]);
   const km = Math.abs(b.km - a.km), day = car === 'seat';
-  const train = day ? line.trainDay : 'Фирменный поезд';
-  const P = PERF[day ? line.trainDay : 'night'] || PERF.night;
-  const pts = list.map((s, i) => { const stop = i > 0 && i < list.length - 1; return { st: s, km: Math.abs(s.km - a.km), stop, dwell: stop ? (day ? (BIGST.test(s.name) ? 120 : 60) : (BIGST.test(s.name) ? 1200 : 240)) : 0, t: 0 }; });
+  const train = line.cn ? 'Международный поезд' : day ? line.trainDay : 'Фирменный поезд';
+  const P = PERF[line.cn ? 'cn' : day ? line.trainDay : 'night'] || PERF.night;
+  const pts = list.map((s, i) => { const stop = i > 0 && i < list.length - 1; return { st: s, km: Math.abs(s.km - a.km), stop, dwell: stop ? (s.dwell || (day ? (BIGST.test(s.name) ? 120 : 60) : (BIGST.test(s.name) ? 1200 : 240))) : 0, t: 0 }; });
+  // Single-track lines (the Murmansk line, the far-eastern Trans-Siberian): every 2-3 stations the train pulls into a little passing
+  // loop that is on no map, and waits there for an oncoming train to go by.
+  if (SINGLE.has(line.id)) {
+    const RL = rngS(hashS(line.id + a.id + b.id + 'loop')), out = []; let cnt = 0, need = 2 + (RL() < .5 ? 1 : 0);
+    for (let i = 0; i < pts.length; i++) {
+      out.push(pts[i]); if (i >= pts.length - 1) break;
+      cnt++; const g = pts[i + 1].km - pts[i].km;
+      if (cnt >= need && g >= 24) {
+        const rel = pts[i].km + g * (.3 + RL() * .4), f = (rel - pts[i].km) / g, A = pts[i].st, B = pts[i + 1].st, abs = Math.round(a.km + dir * rel);
+        out.push({ st: { name: 'Разъезд ' + abs + ' км', zh: abs + ' 公里处的会让站', km: abs, lat: lerp(A.lat, B.lat, f), lon: lerp(A.lon, B.lon, f), region: f < .5 ? A.region : B.region, major: false, loop: true, line, idx: -1, id: line.id + '_loop' + abs },
+          km: rel, stop: true, loop: true, dwell: 240 + Math.round(RL() * 6) * 30, t: 0 });
+        cnt = 0; need = 2 + (RL() < .5 ? 1 : 0);
+      }
+    }
+    pts.length = 0; pts.push(...out);
+  }
   const D = km * 1000, res = km > 1500 ? 200 : km > 400 ? 100 : 50, N = Math.ceil(D / res) + 1;
   // ---- curvature plan (deterministic per route): straights, clothoid transitions, circular arcs ----
   const R = rngS(hashS(line.id + a.id + b.id)), kap = new Float32Array(N), th = new Float32Array(N);
@@ -283,7 +360,7 @@ export function mkRoute(a, b, car) {
   if (run(hi) < target) {
     if (run(lo) <= target) {
       // still early at a realistic cruise: long-distance trains spend the slack standing at hub stations
-      const st = pts.filter(p => p.stop); const extra = target - T[N - 1];
+      const st = pts.filter(p => p.stop && !p.loop); const extra = target - T[N - 1];
       if (st.length) { const wsum = st.reduce((a, p) => a + (BIGST.test(p.st.name) ? 3 : 1), 0); st.forEach(p => { const add = Math.min(2400, extra * (BIGST.test(p.st.name) ? 3 : 1) / wsum); p.dwell += Math.round(add / 60) * 60; dw[p.si] = p.dwell; }); }
       run(lo);
     } else { for (let it = 0; it < 18; it++) { const mid = (lo + hi) / 2; if (run(mid) > target) lo = mid; else hi = mid; } run(hi); }
@@ -319,13 +396,15 @@ export function routeAt(r, t) {
 }
 // curvature (1/m) and heading change (rad) at a distance along the route
 export function curveAt(r, sm) { if (!r || !r.kap) return { k: 0, th: 0 }; const i = Math.max(0, Math.min(r.N - 1, Math.round(sm / r.res))); return { k: r.kap[i], th: r.th[i] }; }
-// lateral offsets of the track relative to the tangent at sm, sampled at x0 + j*step (for bending the world)
-export function bendOffsets(r, sm, out, x0, step) {
+// lateral offsets of the track relative to the tangent at sm, at sample j (j0 = the train): x = cF*m^2 ahead, -cB*m^2 behind (m = |j - j0|)
+const thLin = (r, s) => { const f = Math.max(0, Math.min(r.N - 1.001, s / r.res)), i = Math.floor(f); return r.th[i] + (r.th[i + 1] - r.th[i]) * (f - i); };
+export function bendOffsets(r, sm, out, j0, cF, cB) {
   out.fill(0); if (!r || !r.kap) return out;
-  const th0 = curveAt(r, sm).th, n = out.length, j0 = Math.round(-x0 / step);
-  let y = 0, a = 0;
-  for (let j = j0 + 1; j < n; j++) { const s = sm + (j - j0) * step; a = curveAt(r, s).th - th0; y += Math.sin(a) * step; out[j] = y; }
-  y = 0; for (let j = j0 - 1; j >= 0; j--) { const s = sm + (j - j0) * step; a = curveAt(r, s).th - th0; y -= Math.sin(a) * step; out[j] = y; }
+  const th0 = thLin(r, sm), n = out.length, X = j => j >= j0 ? cF * (j - j0) * (j - j0) : -cB * (j0 - j) * (j0 - j);
+  let y = 0, pa = 0, px = 0;
+  for (let j = j0 + 1; j < n; j++) { const x = X(j), a = thLin(r, sm + x) - th0; y += (Math.sin(pa) + Math.sin(a)) / 2 * (x - px); out[j] = y; pa = a; px = x; }
+  y = 0; pa = 0; px = 0;
+  for (let j = j0 - 1; j >= 0; j--) { const x = X(j), a = thLin(r, sm + x) - th0; y += (Math.sin(pa) + Math.sin(a)) / 2 * (x - px); out[j] = y; pa = a; px = x; }
   return out;
 }
 
